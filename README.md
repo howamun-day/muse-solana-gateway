@@ -60,7 +60,7 @@ flowchart LR
 
 - Bearer トークンは SHA-256 ハッシュ同士の定数時間比較で照合します。32 文字未満や未設定のトークンはすべての認証を失敗させます（fail closed）。`ADMIN_API_TOKEN` が `MUSE_API_TOKEN` と同じ値の場合、`/admin/*` はすべて拒否されます（Muse が自分で停止を解除できないように）。
 - 認証付きルートには IP 単位のレート制限（既定 120 リクエスト / 60 秒）があります。
-- 秘密鍵・API トークン・RPC URL はすべて Wrangler secrets に置きます。リポジトリにもログにも出しません。秘密鍵は Worker 内で抽出不可の WebCrypto 鍵として読み込みます。
+- 秘密鍵・API トークン・RPC URL はすべて Wrangler secrets に置きます。リポジトリにもログにも出しません。秘密鍵は `@solana/web3.js` の `Keypair` として Worker 内で読み込み、エラーメッセージやログには一切含めません。
 - 上流 API のエラーメッセージからは URL や API キーらしき文字列を除去してから返します。
 
 ### 残るリスク

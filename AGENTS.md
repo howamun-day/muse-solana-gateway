@@ -41,14 +41,15 @@ chat, and never write it into Memory.md, files, code or logs.
 
 ## Notes for coding agents working on this repo
 
-- Stack: TypeScript, Hono, Cloudflare Workers + one Durable Object (SQLite), pnpm, Node 22. No Solana SDK; the
-  transaction parser and pre-sign inspection are hand-written so they can be audited.
+- Stack: TypeScript, Hono, Cloudflare Workers (`nodejs_compat`) + one Durable Object (SQLite), pnpm, Node 22.
+  Solana: `@solana/web3.js` v1 (VersionedTransaction, Keypair), `@solana/spl-token` (ATAs, instruction decoding), `bs58`.
+  Only the Jupiter route instruction prefix is decoded by hand (no library decoder exists); see `src/solana/inspect.ts`.
 - Verify every change with `pnpm run check` (typecheck, vitest, `wrangler deploy --dry-run`); CI (`.github/workflows/ci.yml`) runs the same steps.
 - Deploy with `pnpm run deploy` (`pnpm deploy` is pnpm's own workspace command, not the script).
 - Layout:
   - `src/operations.ts` defines every API operation once; REST routes (`src/app.ts`), MCP tools (`src/mcp.ts`) and `/openapi.json` (`src/openapi.ts`) are generated from it.
   - `src/trading.ts` holds policy evaluation and swap execution; `src/ledger.ts` is the Durable Object that serializes swaps and stores the trade log and pause flag.
-  - `src/solana/inspect.ts` is the pre-sign transaction check (program allowlist, SOL outflow, priority fee).
+  - `src/solana/inspect.ts` is the pre-sign transaction check (program allowlist, Jupiter route amounts and destination, SOL recipients and outflow, priority fee). `src/solana/keypair.ts` loads the wallet.
   - `src/clients/` wraps Jupiter, DexScreener and Solana RPC. `src/config.ts` reads vars and secrets.
   - `scripts/generate-wallet.mjs` creates the wallet and uploads it as the `WALLET_SECRET_KEY` secret.
   - `test/` holds the vitest suite.
