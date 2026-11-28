@@ -26,7 +26,11 @@ AI エージェント（Muse）が専用の少額ウォレットで Solana の�
 
 ## クイックスタート
 
-Node.js 22 以上、pnpm、Cloudflare アカウントが必要です。
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/howamun-day/muse-solana-gateway)
+
+このボタンは、公開された GitHub リポジトリから自分の Cloudflare アカウントに新しい Worker をデプロイします。デプロイ後は、自分の GitHub アカウントに作成されたリポジトリをクローンし、その中で `pnpm install --frozen-lockfile` と `pnpm exec wrangler login` を実行してください。その後、[セットアップ手順のステップ 6 以降](docs/setup.md#6-ウォレットを作る)に沿ってウォレットを作成し、シークレットを登録して接続を確認します。
+
+手動でデプロイする場合やローカルで確認する場合は、Node.js 22 以上と pnpm を使います。
 
 ```bash
 pnpm install --frozen-lockfile

@@ -26,7 +26,11 @@ A Cloudflare Worker that lets an AI agent (Muse) trade Solana memecoins from a s
 
 ## Quickstart
 
-Needs Node.js 22+, pnpm and a Cloudflare account.
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/howamun-day/muse-solana-gateway)
+
+The button deploys a new Worker to your Cloudflare account from the public GitHub repository. To finish setup, clone the repository Cloudflare creates in your GitHub account. Run `pnpm install --frozen-lockfile` and `pnpm exec wrangler login` in that clone, then follow [the setup guide from step 6](docs/setup.md#6-ウォレットを作る) to create the wallet, register secrets, and verify the connection.
+
+For manual deployment or local checks, use Node.js 22+ and pnpm.
 
 ```bash
 pnpm install --frozen-lockfile
