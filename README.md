@@ -38,8 +38,9 @@ flowchart LR
 ### 署名前のトランザクション検査（`src/solana/inspect.ts`）
 
 - プログラム許可リスト: System、Compute Budget、SPL Token、Token-2022、Associated Token、Jupiter v6、Memo のみ。追加は `EXTRA_ALLOWED_PROGRAMS`。
-- Jupiter の命令は既知のルート命令（`route_v2`、`shared_accounts_route_v2` など）のみ。authority が自分のウォレットであることを確認し、ルートを含まないトランザクションは拒否。
-- スワップの出力ミントが注文どおりであること、出力先が「自分のウォレットの出力ミント用 ATA（導出して照合）」か「同じトランザクション内で自分のウォレット用に作成・初期化されたトークンアカウント」であることを確認。
+- Jupiter の命令は ExactIn の `route_v2` / `shared_accounts_route_v2` のみで、1 トランザクションに 1 つだけ。authority が自分のウォレットであることを確認し、ルートを含まないトランザクションは拒否。
+- ルート命令に埋め込まれた値も注文と照合: `in_amount` が注文の入力額と一致、`quoted_out_amount` が注文の見積もり以上、`slippage_bps` が上限以下。
+- スワップの出力先は「自分のウォレットの出力ミント用 ATA（Token / Token-2022 の両方で導出して照合）」に限る。ATA のアドレスが所有者とミントの両方を決めるため、ミントがアドレスルックアップテーブル経由で渡されても出力ミントを固定できます。
 - ウォレットからの SOL 送金は、自分のトークンアカウント（wSOL のラップ）宛てのみ。トップレベルの SOL 流出は「スワップ入力額 + `MAX_SOL_OVERHEAD`」まで。
 - 作成できるアカウントは自分のウォレットが所有するトークンアカウントのみ。ATA の作成も自分のウォレット用に限る。
 - トップレベルのトークン送金・Approve・SetAuthority などは拒否（許可するのはアカウント初期化、SyncNative、CloseAccount のみ）。CloseAccount の rent 返却先は自分のウォレットに限る。
