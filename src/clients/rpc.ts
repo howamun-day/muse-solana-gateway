@@ -104,7 +104,21 @@ export class JupiterHoldings implements BalanceProvider {
     private readonly apiKey: string | undefined,
   ) {}
 
+  // Clients are created per request, so this only dedupes the SOL + token
+  // lookups that one request makes for the same address.
+  private readonly cache = new Map<string, Promise<UltraHoldings>>();
+
   private fetchHoldings(address: string): Promise<UltraHoldings> {
+    let p = this.cache.get(address);
+    if (!p) {
+      p = this.load(address);
+      this.cache.set(address, p);
+      p.catch(() => this.cache.delete(address));
+    }
+    return p;
+  }
+
+  private load(address: string): Promise<UltraHoldings> {
     const headers: Record<string, string> = { accept: "application/json" };
     if (this.apiKey) headers["x-api-key"] = this.apiKey;
     return fetchJson<UltraHoldings>(

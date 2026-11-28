@@ -255,7 +255,9 @@ function evaluate(deps: TradingDeps, r: ResolvedRequest, order: JupiterOrder, us
         );
       }
     }
-    if (impact !== null && impact > config.maxPriceImpactPct) {
+    if (impact === null) {
+      violations.push("Jupiter did not report price impact for this buy; refusing to trade blind");
+    } else if (impact > config.maxPriceImpactPct) {
       violations.push(`price impact ${impact.toFixed(2)}% exceeds max ${config.maxPriceImpactPct}%`);
     }
   }

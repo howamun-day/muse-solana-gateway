@@ -146,7 +146,7 @@ export const operations: Operation[] = [
         dailyBuyRemainingUsd: Math.max(0, limits.dailyBuyLimitUsd - status.dailyBuyUsedUsd),
         notes: [
           "Buys = swaps whose output is not SOL/USDC/USDT. Per-trade max, 24h budget and price-impact cap apply to buys only.",
-          "Exits (swaps into SOL/USDC/USDT) are not size-limited so you can always de-risk.",
+          "Exits (swaps into SOL/USDC/USDT) are not size-limited so you can always de-risk — except while trading is paused/disabled, which blocks every swap.",
           "The gateway cannot transfer or withdraw funds; it can only swap within this wallet.",
         ],
       };
