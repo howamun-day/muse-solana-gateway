@@ -120,7 +120,7 @@ Per-trade max and 24h budget apply to buys only; a buy's USD size is the larger 
 The price-impact cap applies to buys and to swaps between SOL/USDC/USDT, not to memecoin exits.
 Slippage cap (`maxSlippageBps`; Jupiter's effective order slippage is checked too), deny list and pause apply to all swaps.
 Swaps between SOL/USDC/USDT use the tighter `baseSwapMaxSlippageBps` (default 100) and default to at most that.
-A buy is refused if its USD value cannot be determined or Jupiter does not report its price impact.
+A buy is refused if its USD value cannot be determined; a buy or SOL/USDC/USDT swap is refused if Jupiter does not report its price impact.
 
 ## Examples
 

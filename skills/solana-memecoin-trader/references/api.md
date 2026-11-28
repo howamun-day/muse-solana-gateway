@@ -272,7 +272,7 @@ Classification: if `outputMint` is SOL, USDC or USDT the swap is an **exit**; an
 | Check | Buy | Exit from a memecoin | SOL/USDC/USDT ↔ SOL/USDC/USDT |
 |---|---|---|---|
 | Per-trade max, 24h budget | yes | no | no |
-| Price impact cap | yes (missing impact = refused) | no | yes |
+| Price impact cap | yes (missing impact = refused) | no | yes (missing impact = refused) |
 | Slippage cap | `maxSlippageBps` | `maxSlippageBps` | `baseSwapMaxSlippageBps` |
 | Jupiter's effective order slippage ≤ cap | yes | yes | yes |
 | Deny list (output), pause, `tradingEnabled` | yes | yes | yes |
@@ -427,7 +427,7 @@ All errors (REST) have this shape:
 | 405 | `method_not_allowed` | `GET`/`DELETE /mcp` (use `POST`) |
 | 413 | `payload_too_large` | Body over 16 KiB |
 | 422 | `policy_violation` | Operator limits refuse the trade. `details.violations` lists each reason |
-| 422 | `transaction_rejected` | The Jupiter transaction failed the gateway's pre-sign inspection (unknown program or Jupiter instruction, output not going to the wallet's token account, SOL sent to a non-wallet account, fee or outflow cap); nothing was signed |
+| 422 | `transaction_rejected` | The Jupiter transaction failed the gateway's pre-sign inspection (unknown program or Jupiter instruction, route amount/quote/slippage not matching the order, output not going to the wallet's token account, SOL sent to a non-wallet account, fee or outflow cap); nothing was signed |
 | 422 | `no_route` | Jupiter cannot route this swap (it answered HTTP 400/404, e.g. "Failed to get quotes", or returned no transaction). Common for very new or illiquid tokens. Returned by both `quote_swap` and `execute_swap` |
 | 422 | `insufficient_balance` | Wallet holds none of the input token, or amount exceeds spendable balance |
 | 429 | `rate_limited` | Per-IP gateway limit (default 120 requests / 60 s) |
@@ -448,7 +448,7 @@ Possible `policy_violation` messages:
 - `buy size $X exceeds per-trade max $Y` (buys only)
 - `24h buy volume would be $X, over the limit $Y` (buys only)
 - `price impact X% exceeds max Y%` (buys and SOL/USDC/USDT swaps)
-- `Jupiter did not report price impact for this buy; refusing to trade blind` (buys only)
+- `Jupiter did not report price impact for this buy; refusing to trade blind` (buys) / `... for this swap; ...` (SOL/USDC/USDT swaps)
 - `amount exceeds spendable balance X` (`quote_swap` only; `execute_swap` returns `insufficient_balance` instead)
 
 ## MCP

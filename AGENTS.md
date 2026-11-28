@@ -44,6 +44,7 @@ chat, and never write it into Memory.md, files, code or logs.
 - Stack: TypeScript, Hono, Cloudflare Workers (`nodejs_compat`) + one Durable Object (SQLite), pnpm, Node 22.
   Solana: `@solana/web3.js` v1 (VersionedTransaction, Keypair), `@solana/spl-token` (ATAs, instruction decoding), `bs58`.
   Only the Jupiter route instruction prefix is decoded by hand (no library decoder exists); see `src/solana/inspect.ts`.
+- Operator guides (Japanese) live in `docs/`: setup, muse, limits, security, operations, architecture.
 - Verify every change with `pnpm run check` (typecheck, vitest, `wrangler deploy --dry-run`); CI (`.github/workflows/ci.yml`) runs the same steps.
 - Deploy with `pnpm run deploy` (`pnpm deploy` is pnpm's own workspace command, not the script).
 - Layout:
@@ -54,4 +55,4 @@ chat, and never write it into Memory.md, files, code or logs.
   - `scripts/generate-wallet.mjs` creates the wallet and uploads it as the `WALLET_SECRET_KEY` secret.
   - `test/` holds the vitest suite.
 - Never add an endpoint that transfers or withdraws funds, signs arbitrary transactions, or reveals secrets.
-- When you change an operation, limit or error code, update README.md, SETUP.md and the skill files to match.
+- When you change an operation, limit or error code, update README.md / README.ja.md, the guides in `docs/` and the skill files to match.
