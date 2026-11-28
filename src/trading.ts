@@ -257,8 +257,11 @@ function evaluate(deps: TradingDeps, r: ResolvedRequest, order: JupiterOrder, us
   if (typeof order.slippageBps === "number" && order.slippageBps > slippageCap) {
     violations.push(`Jupiter order slippage ${order.slippageBps}bps exceeds max ${slippageCap}`);
   }
-  if (baseToBase && impact !== null && impact > config.maxPriceImpactPct) {
-    violations.push(`price impact ${impact.toFixed(2)}% exceeds max ${config.maxPriceImpactPct}%`);
+  if (baseToBase) {
+    if (impact === null) violations.push("Jupiter did not report price impact for this swap; refusing to trade blind");
+    else if (impact > config.maxPriceImpactPct) {
+      violations.push(`price impact ${impact.toFixed(2)}% exceeds max ${config.maxPriceImpactPct}%`);
+    }
   }
   if (config.denyMints.has(r.outputMint)) violations.push("outputMint is on the operator deny list");
 
@@ -356,6 +359,9 @@ export async function executeSwap(deps: TradingDeps, req: SwapRequest) {
   if (!/^\d+$/.test(order.inAmount) || BigInt(order.inAmount) > r.amount) {
     throw new ApiError(502, "order_mismatch", "Jupiter order input amount exceeds the request");
   }
+  if (!/^\d+$/.test(order.outAmount)) {
+    throw new ApiError(502, "order_mismatch", "Jupiter order output amount is malformed");
+  }
 
   const usdValue = await valueInUsd(deps, order);
   const ev = evaluate(deps, r, order, usdValue);
@@ -372,6 +378,9 @@ export async function executeSwap(deps: TradingDeps, req: SwapRequest) {
     outputMint: r.outputMint,
     walletTokenAccounts,
     outputTokenAccounts,
+    expectedInAmount: BigInt(order.inAmount),
+    expectedOutAmount: BigInt(order.outAmount),
+    maxSlippageBps: r.slippageBps,
     allowedPrograms: config.allowedPrograms,
     swapInputLamports: r.inputMint === SOL_MINT ? BigInt(order.inAmount) : 0n,
     maxSolOverheadLamports: config.maxSolOverheadLamports,

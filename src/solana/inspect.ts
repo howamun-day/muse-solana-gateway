@@ -31,11 +31,16 @@ export const DEFAULT_ALLOWED_PROGRAMS: readonly string[] = Object.values(PROGRAM
 export const TOKEN_PROGRAMS: readonly string[] = [PROGRAMS.token, PROGRAMS.token2022];
 
 /**
- * Jupiter v6 route instructions (Anchor discriminator = sha256("global:<name>")[0..8])
- * and the account positions we verify. Layouts from the Jupiter IDL (v1) and
- * the Carbon jupiter-swap decoder (v2). `optionalDest` is an Anchor optional
- * account: when unused it holds the Jupiter program id and output goes to
- * `userDest` instead.
+ * Jupiter v6 route instructions we accept (Anchor discriminator =
+ * sha256("global:<name>")[0..8]), with the account positions and fixed-size
+ * argument offsets we verify. Layouts from the Carbon jupiter-swap decoder and
+ * checked against live Swap V2 transactions. Only ExactIn v2 routes are
+ * accepted; anything else is refused (fail closed).
+ *
+ * route_v2 args:                in_amount u64, quoted_out_amount u64, slippage_bps u16, ...
+ * shared_accounts_route_v2 args: id u8, in_amount u64, quoted_out_amount u64, slippage_bps u16, ...
+ * `optionalDest` is an Anchor optional account: when unused it holds the
+ * Jupiter program id and output goes to `userDest`.
  */
 interface RouteLayout {
   name: string;
@@ -44,20 +49,15 @@ interface RouteLayout {
   dest?: number;
   optionalDest?: number;
   userDest?: number;
+  /** Byte offset of in_amount; quoted_out_amount and slippage_bps follow. */
+  argsAt: number;
 }
 
 const JUPITER_ROUTES = new Map<string, RouteLayout>(
   (
     [
-      [[229, 23, 203, 151, 122, 227, 173, 42], { name: "route", authority: 1, userDest: 3, optionalDest: 4, destMint: 5 }],
-      [[150, 86, 71, 116, 167, 93, 14, 104], { name: "route_with_token_ledger", authority: 1, userDest: 3, optionalDest: 4, destMint: 5 }],
-      [[193, 32, 155, 51, 65, 214, 156, 129], { name: "shared_accounts_route", authority: 2, dest: 6, destMint: 8 }],
-      [[230, 121, 143, 80, 119, 159, 106, 170], { name: "shared_accounts_route_with_token_ledger", authority: 2, dest: 6, destMint: 8 }],
-      [[176, 209, 105, 168, 154, 125, 69, 62], { name: "shared_accounts_exact_out_route", authority: 2, dest: 6, destMint: 8 }],
-      [[187, 100, 250, 204, 49, 196, 175, 20], { name: "route_v2", authority: 0, userDest: 2, optionalDest: 7, destMint: 4 }],
-      [[157, 138, 184, 82, 21, 244, 243, 36], { name: "exact_out_route_v2", authority: 0, userDest: 2, optionalDest: 7, destMint: 4 }],
-      [[209, 152, 83, 147, 124, 254, 216, 233], { name: "shared_accounts_route_v2", authority: 1, dest: 5, destMint: 7 }],
-      [[53, 96, 229, 202, 216, 187, 250, 24], { name: "shared_accounts_exact_out_route_v2", authority: 1, dest: 5, destMint: 7 }],
+      [[187, 100, 250, 204, 49, 196, 175, 20], { name: "route_v2", authority: 0, userDest: 2, optionalDest: 7, destMint: 4, argsAt: 8 }],
+      [[209, 152, 83, 147, 124, 254, 216, 233], { name: "shared_accounts_route_v2", authority: 1, dest: 5, destMint: 7, argsAt: 9 }],
     ] as [number[], RouteLayout][]
   ).map(([disc, layout]) => [disc.join(","), layout]),
 );
@@ -71,6 +71,12 @@ export interface InspectOptions {
   walletTokenAccounts: ReadonlySet<string>;
   /** The wallet's ATAs for `outputMint` (Token and Token-2022 derivations). */
   outputTokenAccounts: ReadonlySet<string>;
+  /** Input amount of the order; the route must spend exactly this. */
+  expectedInAmount: bigint;
+  /** Quoted output of the order; the route's quote must not be lower. */
+  expectedOutAmount: bigint;
+  /** Max slippage the route may encode. */
+  maxSlippageBps: number;
   /** Lamports the swap itself is allowed to move (input amount when selling SOL). */
   swapInputLamports: bigint;
   /** Extra SOL the wallet may send at top level (rent for temp accounts). */
@@ -223,7 +229,21 @@ export function inspectSwapTransaction(tx: ParsedTransaction, opts: InspectOptio
       }
       case PROGRAMS.jupiterV6: {
         const layout = JUPITER_ROUTES.get(Array.from(d.subarray(0, 8)).join(","));
-        if (!layout) throw new TransactionRejected("unknown Jupiter instruction");
+        if (!layout) throw new TransactionRejected("unknown or unsupported Jupiter instruction");
+        if (routes.length > 0) throw new TransactionRejected("transaction contains more than one Jupiter route");
+        if (d.length < layout.argsAt + 18) throw new TransactionRejected("malformed Jupiter route");
+        const inAmount = readU64(d, layout.argsAt);
+        const quotedOut = readU64(d, layout.argsAt + 8);
+        const slippageBps = d[layout.argsAt + 16]! | (d[layout.argsAt + 17]! << 8);
+        if (inAmount !== opts.expectedInAmount) {
+          throw new TransactionRejected(`Jupiter route spends ${inAmount}, order says ${opts.expectedInAmount}`);
+        }
+        if (quotedOut < opts.expectedOutAmount) {
+          throw new TransactionRejected(`Jupiter route quotes ${quotedOut}, below the order's ${opts.expectedOutAmount}`);
+        }
+        if (slippageBps > opts.maxSlippageBps) {
+          throw new TransactionRejected(`Jupiter route slippage ${slippageBps}bps exceeds max ${opts.maxSlippageBps}`);
+        }
         if (ix.accountIndexes[layout.authority] !== walletIdx) {
           throw new TransactionRejected("Jupiter route authority is not the wallet");
         }
@@ -241,8 +261,10 @@ export function inspectSwapTransaction(tx: ParsedTransaction, opts: InspectOptio
           const optional = ix.accountIndexes[layout.optionalDest!];
           dest = keyAt(optional) === PROGRAMS.jupiterV6 ? ix.accountIndexes[layout.userDest!] : optional;
         }
+        // Only the wallet's ATA for the output mint: its address pins both the
+        // owner and the mint, even when the mint is loaded from a lookup table.
         const destKey = keyAt(dest);
-        if (destKey === undefined || !(opts.outputTokenAccounts.has(destKey) || ownedInTx.has(destKey))) {
+        if (destKey === undefined || !opts.outputTokenAccounts.has(destKey)) {
           throw new TransactionRejected("Jupiter route output does not go to the wallet's token account for the output mint");
         }
         routes.push(layout.name);
