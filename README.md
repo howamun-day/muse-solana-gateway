@@ -38,28 +38,33 @@ flowchart LR
 ### 署名前のトランザクション検査（`src/solana/inspect.ts`）
 
 - プログラム許可リスト: System、Compute Budget、SPL Token、Token-2022、Associated Token、Jupiter v6、Memo のみ。追加は `EXTRA_ALLOWED_PROGRAMS`。
-- トップレベルのトークン送金・Approve・SetAuthority などは拒否（許可するのはアカウント初期化、SyncNative、CloseAccount のみ）。
-- CloseAccount の返却先（rent の戻り先）は自分のウォレットでなければ拒否。
-- トップレベルの SOL 流出は「スワップ入力額 + `MAX_SOL_OVERHEAD`」まで。
+- Jupiter の命令は既知のルート命令（`route_v2`、`shared_accounts_route_v2` など）のみ。authority が自分のウォレットであることを確認し、ルートを含まないトランザクションは拒否。
+- スワップの出力ミントが注文どおりであること、出力先が「自分のウォレットの出力ミント用 ATA（導出して照合）」か「同じトランザクション内で自分のウォレット用に作成・初期化されたトークンアカウント」であることを確認。
+- ウォレットからの SOL 送金は、自分のトークンアカウント（wSOL のラップ）宛てのみ。トップレベルの SOL 流出は「スワップ入力額 + `MAX_SOL_OVERHEAD`」まで。
+- 作成できるアカウントは自分のウォレットが所有するトークンアカウントのみ。ATA の作成も自分のウォレット用に限る。
+- トップレベルのトークン送金・Approve・SetAuthority などは拒否（許可するのはアカウント初期化、SyncNative、CloseAccount のみ）。CloseAccount の rent 返却先は自分のウォレットに限る。
 - 優先手数料は `MAX_PRIORITY_FEE_SOL` まで。
 - 既定では Jupiter の Metis ルーターのみ使用（`JUPITER_EXCLUDE_ROUTERS=jupiterz,dflow,okx`）。中身を検査できるトランザクションだけを扱うためです。
+- 実際の Jupiter Swap V2 トランザクション（pump.fun 銘柄、Token-2022 銘柄を含む）がこの検査をそのまま通ることを確認済みです。
 
 ### 取引の上限（`wrangler.jsonc` の vars）
 
-- 買い（出力が SOL/USDC/USDT 以外のスワップ）: 1 回あたりの上限（`MAX_BUY_USD`）、直近 24 時間の合計上限（`DAILY_BUY_LIMIT_USD`）、価格インパクト上限（`MAX_PRICE_IMPACT_PCT`）。USD 換算できない買いは拒否。
-- すべてのスワップ: スリッページ上限（`MAX_SLIPPAGE_BPS`）、SOL 残高のリザーブ（`MIN_SOL_RESERVE`）、購入禁止ミント（`DENY_MINTS`）。
-- エグジット（SOL/USDC/USDT への売却）にはサイズ上限がありません。いつでもポジションを手仕舞いできます。
+- 買い（出力が SOL/USDC/USDT 以外のスワップ）: 1 回あたりの上限（`MAX_BUY_USD`）、直近 24 時間の合計上限（`DAILY_BUY_LIMIT_USD`）、価格インパクト上限（`MAX_PRICE_IMPACT_PCT`）。USD 額は入力側と出力側の評価額の大きい方。USD 換算できない買いや、Jupiter が価格インパクトを返さない買いは拒否。24 時間の合計には失敗した買いも含む（「失敗」の報告が確実とは限らないため）。
+- すべてのスワップ: スリッページ上限（`MAX_SLIPPAGE_BPS`。Jupiter が実際に設定したスリッページも照合）、SOL 残高のリザーブ（`MIN_SOL_RESERVE`）、購入禁止ミント（`DENY_MINTS`）。
+- SOL/USDC/USDT 同士のスワップ: スリッページ上限は `BASE_SWAP_MAX_SLIPPAGE_BPS`（既定 100 = 1%）、価格インパクト上限も適用。
+- ミームコインから SOL/USDC/USDT へのエグジットには、サイズ上限も価格インパクト上限もありません。いつでもポジションを手仕舞いできます。
 - キルスイッチ: `POST /admin/pause`（`ADMIN_API_TOKEN` が必要）または `TRADING_ENABLED=false`。停止中は売りも含めすべてのスワップを拒否します。
 
 ### 認証とシークレット
 
-- Bearer トークンは SHA-256 ハッシュ同士の定数時間比較で照合します。32 文字未満や未設定のトークンはすべての認証を失敗させます（fail closed）。
+- Bearer トークンは SHA-256 ハッシュ同士の定数時間比較で照合します。32 文字未満や未設定のトークンはすべての認証を失敗させます（fail closed）。`ADMIN_API_TOKEN` が `MUSE_API_TOKEN` と同じ値の場合、`/admin/*` はすべて拒否されます（Muse が自分で停止を解除できないように）。
 - 認証付きルートには IP 単位のレート制限（既定 120 リクエスト / 60 秒）があります。
 - 秘密鍵・API トークン・RPC URL はすべて Wrangler secrets に置きます。リポジトリにもログにも出しません。秘密鍵は Worker 内で抽出不可の WebCrypto 鍵として読み込みます。
+- 上流 API のエラーメッセージからは URL や API キーらしき文字列を除去してから返します。
 
 ### 残るリスク
 
-- Jupiter プログラム内部の CPI は検査できないため、Jupiter を信頼しています。
+- 検査できるのはトップレベルの命令とルート命令のアカウントまでです。Jupiter プログラムや各 AMM の内部で行われる CPI は信頼しています。
 - `MUSE_API_TOKEN` が漏れると、第三者が上限の範囲内で不利な取引をしたり、ラグプル銘柄を買ったりできます。資金を抜き取ることはできませんが、価値を失わせることはできます。
 - ミームコインは価値がゼロになることがよくあります。失ってもよい金額だけを入れてください。
 - Jupiter の API キーなし（キーレス）は約 0.5 リクエスト/秒で、通常の 4〜5 回の連続呼び出しでも制限に当たります。API キーの設定は事実上必須です。
@@ -91,7 +96,7 @@ flowchart LR
 
 ## Muse に渡すとき
 
-デプロイ、ウォレット作成、シークレット設定、Muse への最初のメッセージのテンプレートは [SETUP.md](SETUP.md) にあります。Muse にはこのリポジトリの URL とゲートウェイの URL を伝え、トークンは Secure Credentials Store に登録します（チャットには貼りません）。
+デプロイ、ウォレット作成、シークレット設定、Muse への最初のメッセージのテンプレートは [SETUP.md](SETUP.md) にあります。Muse にはこのリポジトリの URL とゲートウェイの URL を伝え、トークンは Secure Credentials Store に登録します（チャットには貼りません）。リポジトリが非公開の場合は、Muse の GitHub コネクターを接続するか、公開するか、スキルの内容を直接渡してください（リポジトリにシークレットは含まれていません）。
 
 ## ドキュメント
 

@@ -38,10 +38,11 @@ pnpm exec wrangler login
 |---|---|---|
 | `TRADING_ENABLED` | `"true"` | `"false"` にすると売りを含むすべてのスワップを拒否 |
 | `MAX_BUY_USD` | `"10"` | 1 回の買いの上限（USD） |
-| `DAILY_BUY_LIMIT_USD` | `"50"` | 直近 24 時間の買いの合計上限（USD）。失敗した取引は数えない。結果不明（`unknown`）は数える |
-| `MAX_SLIPPAGE_BPS` | `"1500"` | エージェントが指定できるスリッページの上限（bps、1500 = 15%）。全スワップに適用 |
+| `DAILY_BUY_LIMIT_USD` | `"50"` | 直近 24 時間の買いの合計上限（USD）。失敗・結果不明の買いも数える |
+| `MAX_SLIPPAGE_BPS` | `"1500"` | スリッページの上限（bps、1500 = 15%）。全スワップに適用。Jupiter が注文に設定した実際のスリッページも照合する |
+| `BASE_SWAP_MAX_SLIPPAGE_BPS` | `"100"` | SOL/USDC/USDT 同士のスワップに使う、より厳しいスリッページ上限（bps）。これらのスワップの既定スリッページは `DEFAULT_SLIPPAGE_BPS` とこの値の小さい方 |
 | `DEFAULT_SLIPPAGE_BPS` | `"300"` | スリッページ未指定時の値（bps） |
-| `MAX_PRICE_IMPACT_PCT` | `"5"` | 買いの価格インパクト上限（%） |
+| `MAX_PRICE_IMPACT_PCT` | `"5"` | 価格インパクト上限（%）。買いと SOL/USDC/USDT 同士のスワップに適用（ミームコインからのエグジットには適用しない）。価格インパクトが不明な買いは拒否 |
 | `MIN_SOL_RESERVE` | `"0.02"` | スワップで使わずに残す SOL（手数料・rent 用） |
 | `MAX_SOL_OVERHEAD` | `"0.01"` | トランザクションがスワップ入力額とは別に送れる SOL の上限（一時アカウントの rent など） |
 | `MAX_PRIORITY_FEE_SOL` | `"0.002"` | 優先手数料の上限（SOL） |
@@ -93,7 +94,7 @@ pnpm exec wrangler secret put WALLET_SECRET_KEY   # プロンプトに JSON 配�
 openssl rand -base64 48
 pnpm exec wrangler secret put MUSE_API_TOKEN
 
-# 2. 管理者用トークン（一時停止用）。MUSE_API_TOKEN とは別の値にする。Muse には渡さない
+# 2. 管理者用トークン（一時停止用）。必ず MUSE_API_TOKEN とは別の値にする。Muse には渡さない
 openssl rand -base64 48
 pnpm exec wrangler secret put ADMIN_API_TOKEN
 
@@ -108,7 +109,7 @@ pnpm exec wrangler secret put SOLANA_RPC_URL
 |---|---|---|
 | `WALLET_SECRET_KEY` | 必須 | 手順 6 で登録済み。base58 または JSON 配列（64 バイト） |
 | `MUSE_API_TOKEN` | 必須 | `/v1/*` と `/mcp` の Bearer トークン。32 文字未満だと全リクエストが 401 |
-| `ADMIN_API_TOKEN` | 推奨 | `/admin/*` 用。未設定なら `/admin/*` は常に 401（キルスイッチが使えない） |
+| `ADMIN_API_TOKEN` | 推奨 | `/admin/*` 用。未設定、または `MUSE_API_TOKEN` と同じ値の場合、`/admin/*` は常に 401（キルスイッチが使えない）。同じ値を拒否するのは、Muse が自分で停止を解除できないようにするため |
 | `JUPITER_API_KEY` | 事実上必須 | 未設定だとキーレス（約 0.5 リクエスト/秒）になり、通常の 4〜5 回の連続呼び出しで制限に当たる |
 | `SOLANA_RPC_URL` | 推奨 | 残高取得用。Helius の無料プランを推奨。公開 RPC（`api.mainnet-beta.solana.com`）はクラウドの IP を拒否する（403）。PublicNode の無料エンドポイントはトークンなしでは `getTokenAccountsByOwner` に対応しない。未設定時は Jupiter の holdings エンドポイント（上流で非推奨、Jupiter のレート制限を共有）で代用する |
 
@@ -147,6 +148,12 @@ Muse には次の 2 つを伝えます。
 
 Muse は `AGENTS.md` とスキル（`skills/solana-memecoin-trader/SKILL.md`）を読み、手順を理解します。
 
+**リポジトリが非公開の場合、Muse が読めるようにする必要があります。** 次のいずれかを選んでください。
+
+- Muse の GitHub コネクターを、このリポジトリにアクセスできるアカウントで接続する。
+- リポジトリを公開する。リポジトリにシークレットは含まれていません（秘密鍵・トークン・API キーはすべて Wrangler secrets と Muse の Secure Credentials Store にあります）。
+- `AGENTS.md`、`SKILL.md`、`references/api.md` の内容を Muse に直接貼り付ける。
+
 ### (b) トークンを Secure Credentials Store に登録する
 
 `MUSE_API_TOKEN` は Muse の Secure Credentials Store に登録します。**チャットには絶対に貼り付けないでください。** Muse 側には代替トークンしか渡らず、本物の値は Sentinel がネットワークの出口で差し替えます。
@@ -174,7 +181,7 @@ REST だけでも同じことができるので、必須ではありません。
 
 ### Muse への最初のメッセージ（テンプレート）
 
-`<GATEWAY_URL>` を置き換えて送ってください。トークンはこのメッセージに含めません。
+`<GATEWAY_URL>` を置き換えて送ってください。トークンはこのメッセージに含めません。リポジトリが非公開なら、先に GitHub コネクターを接続しておくか、手順 1 の代わりにスキルの内容を貼り付けてください。
 
 ```text
 Solana のミームコイン売買をお願いしたいです。専用のウォレットを用意し、少額の SOL を入れてあります。
@@ -184,7 +191,8 @@ Solana のミームコイン売買をお願いしたいです。専用のウォ�
 ゲートウェイ URL: <GATEWAY_URL>
 
 お願いしたいこと:
-1. リポジトリの AGENTS.md と skills/solana-memecoin-trader/SKILL.md（参照: references/api.md）を読み、
+1. リポジトリの AGENTS.md と skills/solana-memecoin-trader/SKILL.md（参照: references/api.md）を読み
+   （非公開リポジトリなので GitHub コネクター経由で読んでください）、
    この売買手順をあなたのスキルとして保存してください。
 2. API トークンはチャットには書きません。Secure Credentials Store に MUSE_API_TOKEN という名前で
    登録したいので、登録の画面を出してください。私が値を入力します。ゲートウェイ URL は GATEWAY_URL として覚えてください。
@@ -260,12 +268,14 @@ pnpm exec wrangler secret put MUSE_API_TOKEN     # 即時反映。古いトー�
 
 | 症状 | 原因と対処 |
 |---|---|
-| `401 unauthorized` | トークンの誤り、または `MUSE_API_TOKEN` が未設定か 32 文字未満。`/admin/*` で出る場合は `ADMIN_API_TOKEN` が未設定か誤り |
+| `401 unauthorized` | トークンの誤り、または `MUSE_API_TOKEN` が未設定か 32 文字未満。`/admin/*` で出る場合は `ADMIN_API_TOKEN` が未設定か誤り、または `MUSE_API_TOKEN` と同じ値 |
 | 全エンドポイントが `500 internal_error` | `wrangler.jsonc` の vars に不正な値（数値でない、`EXTRA_ALLOWED_PROGRAMS` / `DENY_MINTS` に不正なアドレス） |
 | `500 misconfigured` | `WALLET_SECRET_KEY` が未設定か読み込めない。手順 6 をやり直すか、バックアップから手動登録 |
 | `422 transaction_rejected`（`program ... is not in the allowlist`） | Jupiter が許可リスト外のプログラムを含むトランザクションを返した。`JUPITER_EXCLUDE_ROUTERS` を変更した場合はまず既定値に戻す。Solscan でプログラムを確認し、信頼できる場合だけ `EXTRA_ALLOWED_PROGRAMS` に追加する |
 | `422 transaction_rejected`（`priority fee ... exceeds cap`） | ネットワーク混雑時。必要なら `MAX_PRIORITY_FEE_SOL` を上げる |
 | `422 transaction_rejected`（`top-level SOL outflow ...`） | rent などが `MAX_SOL_OVERHEAD` を超えた。頻発する場合だけ少し上げる |
+| `422 transaction_rejected`（`unknown Jupiter instruction`、`route output does not go to the wallet's token account ...` など） | Jupiter のトランザクション形式が想定外。資金は動いていない。続く場合は `pnpm exec wrangler tail` でメッセージを確認し、コードの更新を検討する |
+| `422 policy_violation`（`Jupiter did not report price impact ...`） | Jupiter が価格インパクトを返さなかったため買いを拒否した。時間をおけば通ることが多い |
 | `422 no_route` | Jupiter がルートを見つけられない（新しすぎる・流動性が薄いトークン）。ゲートウェイ側の問題ではない |
 | `503 upstream_rate_limited` | Jupiter または RPC のレート制限（ゲートウェイは 1 回再試行済み）。`JUPITER_API_KEY` と `SOLANA_RPC_URL` を設定する。Muse の実行間隔を延ばす |
 | `429 rate_limited` | ゲートウェイの IP 単位の制限（既定 120 回 / 60 秒）。Muse の呼び出し頻度を下げるか、`ratelimits` を調整する |

@@ -116,8 +116,11 @@ Exactly one of these per swap:
 Aliases for `inputMint` / `outputMint`: `SOL` (or `WSOL`), `USDC`, `USDT`. Everything else must be a mint address.
 
 **Buy vs exit:** output SOL/USDC/USDT = exit; any other output = buy (token → token swaps are buys).
-Per-trade max, 24h budget and price-impact cap apply to buys only. Slippage cap, deny list and pause apply to all swaps.
-A buy whose USD value cannot be determined is refused.
+Per-trade max and 24h budget apply to buys only; a buy's USD size is the larger of the input and output valuations.
+The price-impact cap applies to buys and to swaps between SOL/USDC/USDT, not to memecoin exits.
+Slippage cap (`maxSlippageBps`; Jupiter's effective order slippage is checked too), deny list and pause apply to all swaps.
+Swaps between SOL/USDC/USDT use the tighter `baseSwapMaxSlippageBps` (default 100) and default to at most that.
+A buy is refused if its USD value cannot be determined or Jupiter does not report its price impact.
 
 ## Examples
 
@@ -181,7 +184,7 @@ tool result with `isError: true` and the same JSON as text.
 
 | Code (HTTP) | What to do |
 |---|---|
-| `policy_violation` (422) | Read `details.violations`. Resize (per-trade max), wait (24h budget), lower `slippageBps`, pick a more liquid token (price impact), or stop (paused/disabled/deny list). Do not try to split one buy into many to dodge a limit you do not otherwise want. |
+| `policy_violation` (422) | Read `details.violations`. Resize (per-trade max), wait (24h budget), lower `slippageBps`, pick a more liquid token (price impact), retry later ("Jupiter did not report price impact"), or stop (paused/disabled/deny list). Do not try to split one buy into many to dodge a limit you do not otherwise want. |
 | `transaction_rejected` (422) | The gateway refused to sign Jupiter's transaction (unknown program, fee cap, outflow cap). Nothing was signed. Try once more later or with a different size; if it repeats for the same token, skip it and tell the owner the message (they may need to allowlist a program). |
 | `no_route` (422) | Jupiter cannot route this swap ("Failed to get quotes"; common for very new or illiquid tokens). Skip it, or try a smaller size later. |
 | `insufficient_balance` (422) | Re-read `get_wallet`; size from `sol.spendable` or the token `amount`. |
@@ -193,8 +196,9 @@ tool result with `isError: true` and the same JSON as text.
 | `unauthorized` (401) | Token missing or wrong. Do not guess; ask the owner to check the credential. |
 | `misconfigured` / `internal_error` (500) | Operator-side problem. Stop trading and tell the owner. |
 
-A swap can also return HTTP 200 with `"status": "failed"` (submitted but failed on chain, often slippage).
-Nothing was swapped. Re-quote before deciding whether to try again.
+A swap can also return HTTP 200 with `"status": "failed"` (submitted but reported as failed, often slippage).
+Usually nothing was swapped, but a failure report can be ambiguous: check `get_wallet` and `get_trades` and
+re-quote before deciding whether to try again.
 
 ## Gotchas
 
@@ -203,13 +207,14 @@ Nothing was swapped. Re-quote before deciding whether to try again.
   present, or compare balances. Retry only when you are sure the first attempt did not execute.
 - Swaps run one at a time on the gateway. Do not send several in parallel; they queue and each re-checks limits.
 - Use a client timeout of at least 90-120 s for `execute_swap`.
-- `unknown` and `pending` buys count against the 24h budget.
+- Every attempted buy that reached signing counts against the 24h budget, including `failed`, `unknown` and
+  `pending` ones. Failed attempts consume budget, so retrying carelessly can use it up.
 - Quotes are not reserved; price moves between quote and execution. `execute_swap` re-quotes and re-checks policy.
 - Rate limits: almost every call hits Jupiter, DexScreener or Solana RPC (see the table in
   [references/api.md](references/api.md#upstream-rate-limits)). Make calls one at a time with a second or two
   between them, and wait 30-60 s after `rate_limited`/`upstream_rate_limited`. Keep scheduled runs modest
   (e.g. a full scan hourly, position checks every 15-30 min).
-- `get_policy` notes say exits are never size-limited; they are still blocked while the operator has paused trading.
+- Exits are never size-limited, but they are blocked while the operator has paused or disabled trading.
 - Empty token accounts are hidden from `get_wallet` unless `includeZero=true`.
 - `get_trades` only lists trades that reached signing; refused requests are not logged, so keep your own journal.
 - Do not spam: no tight polling loops, no repeated identical requests.

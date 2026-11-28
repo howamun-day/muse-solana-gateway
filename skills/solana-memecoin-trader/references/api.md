@@ -95,6 +95,7 @@ Operator limits, pause state and the rolling 24h buy budget. No parameters.
   "maxBuyUsd": 10,
   "dailyBuyLimitUsd": 50,
   "maxSlippageBps": 1500,
+  "baseSwapMaxSlippageBps": 100,
   "defaultSlippageBps": 300,
   "maxPriceImpactPct": 5,
   "minSolReserve": "0.02",
@@ -105,15 +106,16 @@ Operator limits, pause state and the rolling 24h buy budget. No parameters.
   "dailyBuyRemainingUsd": 37.6,
   "notes": [
     "Buys = swaps whose output is not SOL/USDC/USDT. Per-trade max, 24h budget and price-impact cap apply to buys only.",
-    "Exits (swaps into SOL/USDC/USDT) are not size-limited so you can always de-risk.",
+    "Exits (swaps into SOL/USDC/USDT) are not size-limited so you can always de-risk — except while trading is paused/disabled, which blocks every swap.",
     "The gateway cannot transfer or withdraw funds; it can only swap within this wallet."
   ]
 }
 ```
 
 - `canTrade` = `tradingEnabled && !paused`. When it is `false`, every swap (buys **and** exits) is refused.
-- `dailyBuyUsedUsd` sums the USD value of buys in the last 24 hours whose status is not `failed`
-  (so `pending` and `unknown` count).
+- `dailyBuyUsedUsd` sums the USD value of every buy that reached signing in the last 24 hours, whatever its
+  status (`success`, `failed`, `unknown`, `pending`). Failed attempts consume budget because a reported failure can be ambiguous.
+- `baseSwapMaxSlippageBps` is the slippage cap for swaps between SOL, USDC and USDT.
 
 ## search_tokens — `GET /v1/tokens/search`
 
@@ -259,13 +261,21 @@ Get a Jupiter quote for a swap from the trading wallet and check it against poli
 | `amount` | string | one of three | Input amount in base units, integer string (`"50000000"` = 0.05 SOL) |
 | `uiAmount` | string | one of three | Input amount in whole tokens, decimal string (`"0.05"`). Cannot have more decimals than the token |
 | `percent` | number (0, 100] | one of three | Percent of the spendable input balance. For SOL, spendable = balance − `MIN_SOL_RESERVE` |
-| `slippageBps` | integer 1-10000 | no | Default `DEFAULT_SLIPPAGE_BPS`; above `MAX_SLIPPAGE_BPS` is a policy violation |
+| `slippageBps` | integer 1-10000 | no | Default `defaultSlippageBps` (for SOL/USDC/USDT ↔ SOL/USDC/USDT: the smaller of `defaultSlippageBps` and `baseSwapMaxSlippageBps`). Above the cap (`maxSlippageBps`, or `baseSwapMaxSlippageBps` for those swaps) is a policy violation |
 | `reason` | string | no | Your rationale; stored in the trade log (truncated to 1000 chars) |
 
 Exactly one of `amount`, `uiAmount`, `percent` must be given.
 
 Classification: if `outputMint` is SOL, USDC or USDT the swap is an **exit**; anything else is a **buy**
 (including token → token swaps).
+
+| Check | Buy | Exit from a memecoin | SOL/USDC/USDT ↔ SOL/USDC/USDT |
+|---|---|---|---|
+| Per-trade max, 24h budget | yes | no | no |
+| Price impact cap | yes (missing impact = refused) | no | yes |
+| Slippage cap | `maxSlippageBps` | `maxSlippageBps` | `baseSwapMaxSlippageBps` |
+| Jupiter's effective order slippage ≤ cap | yes | yes | yes |
+| Deny list (output), pause, `tradingEnabled` | yes | yes | yes |
 
 ```json
 {
@@ -290,6 +300,7 @@ Classification: if `outputMint` is SOL, USDC or USDT the swap is an **exit**; an
     "maxBuyUsd": 10,
     "dailyBuyLimitUsd": 50,
     "maxSlippageBps": 1500,
+    "baseSwapMaxSlippageBps": 100,
     "defaultSlippageBps": 300,
     "maxPriceImpactPct": 5,
     "minSolReserve": "0.02",
@@ -304,8 +315,8 @@ Classification: if `outputMint` is SOL, USDC or USDT the swap is an **exit**; an
   (`amount exceeds spendable balance ...`) instead of an error, so you can research a trade before the wallet is funded.
   `execute_swap` returns `insufficient_balance` in that case. (`percent` on a zero balance is still an `insufficient_balance` error.)
 - `outAmount` / `minOutAmount` are base units of the output token.
-- `usdValue` is Jupiter's own USD valuation of the order (input side, else output side); if the order has none, the Jupiter Price API is used. `null` = no price for either side; a buy with `usdValue: null` is refused.
-- `priceImpactPct` is in percentage points (`0.42` = 0.42 %). It is `null` if Jupiter did not report it, and then the cap is not applied.
+- `usdValue` is the larger of the input-side and output-side USD valuations, taken from Jupiter's own valuation of the order, or from the Jupiter Price API if the order has none. `null` = no price for either side; a buy with `usdValue: null` is refused.
+- `priceImpactPct` is in percent (`0.42` = 0.42 %), always non-negative. It is `null` if Jupiter did not report it; a buy is then refused.
 - A quote is not reserved. `execute_swap` fetches a fresh order and re-checks everything.
 
 ## execute_swap — `POST /v1/swap`
@@ -343,7 +354,7 @@ A call can take up to ~60-90 s; use a long client timeout.
 }
 ```
 
-- HTTP 200 with `"status": "failed"` means the transaction was submitted but did not succeed (for example, slippage exceeded). `error` says why, and no funds were swapped (network fees may still apply).
+- HTTP 200 with `"status": "failed"` means Jupiter reported that the transaction did not succeed (for example, slippage exceeded). `error` says why. Usually no funds were swapped (network fees may still apply), but the report can be ambiguous, so check `get_wallet` before retrying. The attempt still counts against the 24h buy budget.
 - If submission itself errors (timeout, Jupiter down, rate limited) the call returns `502 upstream_error` or `503 upstream_rate_limited` and the trade row is left as `unknown`. The transaction **may still have landed.** See the gotchas in SKILL.md before retrying.
 
 ## get_trades — `GET /v1/trades`
@@ -416,13 +427,13 @@ All errors (REST) have this shape:
 | 405 | `method_not_allowed` | `GET`/`DELETE /mcp` (use `POST`) |
 | 413 | `payload_too_large` | Body over 16 KiB |
 | 422 | `policy_violation` | Operator limits refuse the trade. `details.violations` lists each reason |
-| 422 | `transaction_rejected` | The Jupiter transaction failed the gateway's pre-sign inspection; nothing was signed |
+| 422 | `transaction_rejected` | The Jupiter transaction failed the gateway's pre-sign inspection (unknown program or Jupiter instruction, output not going to the wallet's token account, SOL sent to a non-wallet account, fee or outflow cap); nothing was signed |
 | 422 | `no_route` | Jupiter cannot route this swap (it answered HTTP 400/404, e.g. "Failed to get quotes", or returned no transaction). Common for very new or illiquid tokens. Returned by both `quote_swap` and `execute_swap` |
 | 422 | `insufficient_balance` | Wallet holds none of the input token, or amount exceeds spendable balance |
 | 429 | `rate_limited` | Per-IP gateway limit (default 120 requests / 60 s) |
 | 500 | `misconfigured` | Wallet key missing or unreadable (operator problem) |
 | 500 | `internal_error` | Unexpected error, including invalid operator config values |
-| 502 | `upstream_error` | Jupiter, DexScreener or Solana RPC failed. `details.service` is `jupiter`, `jupiter-holdings`, `dexscreener` or `solana-rpc`. The message includes the upstream HTTP status |
+| 502 | `upstream_error` | Jupiter, DexScreener or Solana RPC failed. `details.service` is `jupiter`, `jupiter-holdings`, `dexscreener` or `solana-rpc`. The message includes the upstream HTTP status; URLs and credentials are redacted |
 | 503 | `upstream_rate_limited` | An upstream (`details.service`) answered HTTP 429 twice; the gateway already waited and retried once. Back off 30-60 s |
 | 502 | `order_mismatch` | Jupiter's order did not match the request; nothing was signed |
 
@@ -430,12 +441,14 @@ Possible `policy_violation` messages:
 
 - `trading is disabled by the operator (TRADING_ENABLED=false)`
 - `trading is paused by the operator`
-- `slippageBps N exceeds max M`
+- `slippageBps N exceeds max M` (suffixed ` for SOL/USDC/USDT swaps` when the tighter cap applies)
+- `Jupiter order slippage Nbps exceeds max M`
 - `outputMint is on the operator deny list`
 - `cannot determine USD value of this buy (no price for either side)` (buys only)
 - `buy size $X exceeds per-trade max $Y` (buys only)
 - `24h buy volume would be $X, over the limit $Y` (buys only)
-- `price impact X% exceeds max Y%` (buys only)
+- `price impact X% exceeds max Y%` (buys and SOL/USDC/USDT swaps)
+- `Jupiter did not report price impact for this buy; refusing to trade blind` (buys only)
 - `amount exceeds spendable balance X` (`quote_swap` only; `execute_swap` returns `insufficient_balance` instead)
 
 ## MCP
@@ -474,7 +487,7 @@ HTTP 429 the gateway waits up to 2.5 s and retries once; if that also fails you 
 
 | Operation | Upstream calls (with `SOLANA_RPC_URL`) | Without `SOLANA_RPC_URL` |
 |---|---|---|
-| `get_wallet` | RPC ×3, Jupiter ≤2 | Jupiter ≤4 (holdings ×2) |
+| `get_wallet` | RPC ×3, Jupiter ≤2 | Jupiter ≤3 (holdings ×1) |
 | `get_policy`, `get_trades` | none | none |
 | `search_tokens`, `get_trending`, `get_new_tokens`, `get_prices` | Jupiter ×1 | same |
 | `get_token` | Jupiter ×1, DexScreener ×1 | same |
