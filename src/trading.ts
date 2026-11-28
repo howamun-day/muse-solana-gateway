@@ -18,7 +18,8 @@ import { UpstreamError } from "./clients/http";
 import { ApiError, badRequest, policyViolation } from "./errors";
 import { isSolanaAddress } from "./solana/base58";
 import { base64ToBytes, bytesToBase64 } from "./solana/bytes";
-import { inspectSwapTransaction } from "./solana/inspect";
+import { TOKEN_PROGRAMS, inspectSwapTransaction } from "./solana/inspect";
+import { associatedTokenAddress } from "./solana/pda";
 import type { Signer } from "./solana/keypair";
 import { parseTransaction, withSignature } from "./solana/transaction";
 
@@ -69,7 +70,7 @@ export interface NewTrade {
 
 export interface TradeStore {
   isPaused(): boolean;
-  /** USD value of buys that did not fail, created at or after `sinceMs`. */
+  /** USD value of all attempted buys (any status) created at or after `sinceMs`. */
   buyUsdSince(sinceMs: number): number;
   insert(trade: NewTrade, nowMs: number): number;
   finish(id: number, patch: { status: TradeStatus; outAmount?: string | null; signature?: string | null; error?: string | null }): void;
@@ -132,7 +133,9 @@ async function resolveRequest(deps: TradingDeps, req: SwapRequest, strictBalance
   const given = [req.amount, req.uiAmount, req.percent].filter((v) => v !== undefined && v !== null);
   if (given.length !== 1) throw badRequest("provide exactly one of amount, uiAmount or percent");
 
-  const slippageBps = req.slippageBps ?? config.defaultSlippageBps;
+  const baseToBase = BASE_MINTS.has(inputMint) && BASE_MINTS.has(outputMint);
+  const slippageBps =
+    req.slippageBps ?? (baseToBase ? Math.min(config.defaultSlippageBps, config.baseSwapMaxSlippageBps) : config.defaultSlippageBps);
   if (!Number.isInteger(slippageBps) || slippageBps < 1 || slippageBps > 10_000) {
     throw badRequest("slippageBps must be an integer between 1 and 10000");
   }
@@ -211,19 +214,27 @@ async function getOrder(deps: TradingDeps, params: Parameters<JupiterClient["ord
   }
 }
 
+/**
+ * USD size of an order: the larger of the input and output valuations, so an
+ * unpriced or mispriced side cannot make a buy look smaller than it is.
+ * Prefers Jupiter's own valuation, falls back to the Price API.
+ */
 async function valueInUsd(deps: TradingDeps, order: JupiterOrder): Promise<number | null> {
-  // Prefer Jupiter's own valuation of the order; fall back to the Price API.
-  for (const v of [order.inUsdValue, order.outUsdValue]) {
-    if (typeof v === "number" && Number.isFinite(v) && v >= 0) return v;
-  }
+  const positive = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v > 0;
+  const fromOrder = [order.inUsdValue, order.outUsdValue].filter(positive);
+  if (fromOrder.length > 0) return Math.max(...fromOrder);
   try {
     const prices = await deps.jupiter.prices([order.inputMint, order.outputMint]);
     const side = (mint: string, amount: string): number | null => {
       const p = prices[mint];
       if (!p || typeof p.usdPrice !== "number" || typeof p.decimals !== "number") return null;
-      return (Number(amount) / 10 ** p.decimals) * p.usdPrice;
+      const v = (Number(amount) / 10 ** p.decimals) * p.usdPrice;
+      return positive(v) ? v : null;
     };
-    return side(order.inputMint, order.inAmount) ?? side(order.outputMint, order.outAmount);
+    const values = [side(order.inputMint, order.inAmount), side(order.outputMint, order.outAmount)].filter(
+      (v): v is number => v !== null,
+    );
+    return values.length > 0 ? Math.max(...values) : null;
   } catch {
     return null;
   }
@@ -237,8 +248,17 @@ function evaluate(deps: TradingDeps, r: ResolvedRequest, order: JupiterOrder, us
 
   if (!config.tradingEnabled) violations.push("trading is disabled by the operator (TRADING_ENABLED=false)");
   if (store.isPaused()) violations.push("trading is paused by the operator");
-  if (r.slippageBps > config.maxSlippageBps) {
-    violations.push(`slippageBps ${r.slippageBps} exceeds max ${config.maxSlippageBps}`);
+  const baseToBase = BASE_MINTS.has(r.inputMint) && BASE_MINTS.has(r.outputMint);
+  const slippageCap = baseToBase ? Math.min(config.maxSlippageBps, config.baseSwapMaxSlippageBps) : config.maxSlippageBps;
+  if (r.slippageBps > slippageCap) {
+    violations.push(`slippageBps ${r.slippageBps} exceeds max ${slippageCap}${baseToBase ? " for SOL/USDC/USDT swaps" : ""}`);
+  }
+  // Jupiter may pick its own slippage; the effective value must respect the cap too.
+  if (typeof order.slippageBps === "number" && order.slippageBps > slippageCap) {
+    violations.push(`Jupiter order slippage ${order.slippageBps}bps exceeds max ${slippageCap}`);
+  }
+  if (baseToBase && impact !== null && impact > config.maxPriceImpactPct) {
+    violations.push(`price impact ${impact.toFixed(2)}% exceeds max ${config.maxPriceImpactPct}%`);
   }
   if (config.denyMints.has(r.outputMint)) violations.push("outputMint is on the operator deny list");
 
@@ -343,8 +363,15 @@ export async function executeSwap(deps: TradingDeps, req: SwapRequest) {
 
   const serialized = base64ToBytes(order.transaction!);
   const tx = parseTransaction(serialized);
+  const [walletTokenAccounts, outputTokenAccounts] = await Promise.all([
+    walletAtas(signer.address, [r.inputMint, r.outputMint, SOL_MINT]),
+    walletAtas(signer.address, [r.outputMint]),
+  ]);
   const inspection = inspectSwapTransaction(tx, {
     wallet: signer.publicKey,
+    outputMint: r.outputMint,
+    walletTokenAccounts,
+    outputTokenAccounts,
     allowedPrograms: config.allowedPrograms,
     swapInputLamports: r.inputMint === SOL_MINT ? BigInt(order.inAmount) : 0n,
     maxSolOverheadLamports: config.maxSolOverheadLamports,
@@ -401,4 +428,13 @@ export async function executeSwap(deps: TradingDeps, req: SwapRequest) {
     priceImpactPct: ev.priceImpactPct,
     error: ok ? null : (result.error ?? `code ${result.code}`),
   };
+}
+
+/** The wallet's associated token accounts for `mints` under both token programs. */
+async function walletAtas(owner: string, mints: string[]): Promise<Set<string>> {
+  const unique = [...new Set(mints)];
+  const addresses = await Promise.all(
+    unique.flatMap((mint) => TOKEN_PROGRAMS.map((program) => associatedTokenAddress(owner, mint, program))),
+  );
+  return new Set(addresses);
 }

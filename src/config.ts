@@ -31,6 +31,7 @@ export interface Env {
   MAX_BUY_USD?: string;
   DAILY_BUY_LIMIT_USD?: string;
   MAX_SLIPPAGE_BPS?: string;
+  BASE_SWAP_MAX_SLIPPAGE_BPS?: string;
   DEFAULT_SLIPPAGE_BPS?: string;
   MAX_PRICE_IMPACT_PCT?: string;
   MIN_SOL_RESERVE?: string;
@@ -47,6 +48,8 @@ export interface Config {
   maxBuyUsd: number;
   dailyBuyLimitUsd: number;
   maxSlippageBps: number;
+  /** Tighter slippage cap for swaps between SOL/USDC/USDT. */
+  baseSwapMaxSlippageBps: number;
   defaultSlippageBps: number;
   maxPriceImpactPct: number;
   minSolReserveLamports: bigint;
@@ -67,6 +70,7 @@ export function loadConfig(env: Env): Config {
     maxBuyUsd: num(env.MAX_BUY_USD, 10, "MAX_BUY_USD"),
     dailyBuyLimitUsd: num(env.DAILY_BUY_LIMIT_USD, 50, "DAILY_BUY_LIMIT_USD"),
     maxSlippageBps: int(env.MAX_SLIPPAGE_BPS, 1500, "MAX_SLIPPAGE_BPS"),
+    baseSwapMaxSlippageBps: int(env.BASE_SWAP_MAX_SLIPPAGE_BPS, 100, "BASE_SWAP_MAX_SLIPPAGE_BPS"),
     defaultSlippageBps: int(env.DEFAULT_SLIPPAGE_BPS, 300, "DEFAULT_SLIPPAGE_BPS"),
     maxPriceImpactPct: num(env.MAX_PRICE_IMPACT_PCT, 5, "MAX_PRICE_IMPACT_PCT"),
     minSolReserveLamports: solToLamports(env.MIN_SOL_RESERVE ?? "0.02"),
@@ -90,6 +94,7 @@ export function describeLimits(c: Config) {
     maxBuyUsd: c.maxBuyUsd,
     dailyBuyLimitUsd: c.dailyBuyLimitUsd,
     maxSlippageBps: c.maxSlippageBps,
+    baseSwapMaxSlippageBps: c.baseSwapMaxSlippageBps,
     defaultSlippageBps: c.defaultSlippageBps,
     maxPriceImpactPct: c.maxPriceImpactPct,
     minSolReserve: lamportsToSol(c.minSolReserveLamports),

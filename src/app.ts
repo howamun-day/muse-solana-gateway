@@ -69,7 +69,8 @@ export function createApp(makeContext: ContextFactory) {
 
   app.use("/v1/*", guard((env) => env.MUSE_API_TOKEN));
   app.use("/mcp", guard((env) => env.MUSE_API_TOKEN));
-  app.use("/admin/*", guard((env) => env.ADMIN_API_TOKEN));
+  // The admin token must differ from Muse's, otherwise Muse could un-pause itself.
+  app.use("/admin/*", guard((env) => (env.ADMIN_API_TOKEN && env.ADMIN_API_TOKEN !== env.MUSE_API_TOKEN ? env.ADMIN_API_TOKEN : undefined)));
   app.use("*", bodyLimit({ maxSize: 16 * 1024, onError: (c) => c.json({ error: { code: "payload_too_large", message: "request body too large" } }, 413) }));
 
   // ---- REST: one route per operation ------------------------------------

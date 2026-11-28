@@ -1,7 +1,7 @@
 // Minimal stateless MCP server (Streamable HTTP transport, JSON responses
 // only). Tools map 1:1 to the operations in operations.ts.
 
-import { toErrorResponse } from "./errors";
+import { badRequest, toErrorResponse } from "./errors";
 import { type OpContext, operations, operationsByName, validateArgs } from "./operations";
 
 const SUPPORTED_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26"];
@@ -22,9 +22,13 @@ export const MCP_INSTRUCTIONS =
 
 /** Handle one JSON-RPC message. Returns null for notifications (HTTP 202). */
 export async function handleMcpMessage(ctx: OpContext, msg: unknown, serverVersion: string): Promise<object | null> {
+  // A JSON-RPC response or error sent by the client: acknowledge, nothing to do.
+  if (isResponse(msg)) return null;
   if (!isRequest(msg)) return rpcError(null, -32600, "Invalid Request");
   const id = msg.id ?? null;
   const isNotification = msg.id === undefined;
+  // Notifications never get a response and never execute tools.
+  if (isNotification) return null;
 
   switch (msg.method) {
     case "initialize": {
@@ -37,7 +41,7 @@ export async function handleMcpMessage(ctx: OpContext, msg: unknown, serverVersi
       });
     }
     case "ping":
-      return isNotification ? null : rpcResult(id, {});
+      return rpcResult(id, {});
     case "tools/list":
       return rpcResult(id, {
         tools: operations.map((op) => ({
@@ -59,7 +63,7 @@ export async function handleMcpMessage(ctx: OpContext, msg: unknown, serverVersi
       const rawArgs = msg.params?.arguments ?? {};
       try {
         if (typeof rawArgs !== "object" || rawArgs === null || Array.isArray(rawArgs)) {
-          throw new Error("arguments must be an object");
+          throw badRequest("arguments must be an object");
         }
         const args = validateArgs(op.input, rawArgs as Record<string, unknown>, false);
         const result = await op.run(ctx, args);
@@ -74,9 +78,14 @@ export async function handleMcpMessage(ctx: OpContext, msg: unknown, serverVersi
       }
     }
     default:
-      if (isNotification) return null;
       return rpcError(id, -32601, `Method not found: ${msg.method}`);
   }
+}
+
+function isResponse(m: unknown): boolean {
+  if (typeof m !== "object" || m === null) return false;
+  const o = m as Record<string, unknown>;
+  return o.jsonrpc === "2.0" && o.method === undefined && ("result" in o || "error" in o);
 }
 
 function isRequest(m: unknown): m is JsonRpcRequest {

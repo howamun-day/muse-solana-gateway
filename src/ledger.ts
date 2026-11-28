@@ -113,7 +113,9 @@ export function sqlTradeStore(sql: SqlStorage): TradeStore {
     buyUsdSince(sinceMs) {
       const row = sql
         .exec<{ total: number | null }>(
-          "SELECT SUM(usd_value) AS total FROM trades WHERE kind = 'buy' AND status != 'failed' AND created_at >= ?",
+          // Failed buys still count: a reported failure can be ambiguous and the tx
+          // may land later, so the budget errs on the side of caution.
+          "SELECT SUM(usd_value) AS total FROM trades WHERE kind = 'buy' AND created_at >= ?",
           sinceMs,
         )
         .one();

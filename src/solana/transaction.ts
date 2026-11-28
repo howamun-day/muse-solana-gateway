@@ -42,13 +42,17 @@ class Reader {
     return out;
   }
 
-  /** Solana "compact-u16" (shortvec) length prefix. */
+  /** Solana "compact-u16" (shortvec) length prefix; canonical encodings only. */
   shortVec(): number {
     let value = 0;
     for (let i = 0; i < 3; i++) {
       const b = this.u8();
+      if (i > 0 && b === 0) throw new Error("non-canonical compact-u16");
       value |= (b & 0x7f) << (7 * i);
-      if ((b & 0x80) === 0) return value;
+      if ((b & 0x80) === 0) {
+        if (value > 0xffff) throw new Error("compact-u16 overflow");
+        return value;
+      }
     }
     throw new Error("invalid compact-u16");
   }

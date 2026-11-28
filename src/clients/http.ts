@@ -30,7 +30,10 @@ export async function fetchJson<T>(
     try {
       res = await fetcher(url, { ...rest, signal: AbortSignal.timeout(timeoutMs) });
     } catch (err) {
-      throw new UpstreamError(service, 0, err instanceof Error ? err.message : "request failed");
+      // Runtime fetch errors can quote the URL, which may embed an API key
+      // (e.g. SOLANA_RPC_URL). Only report the kind of failure.
+      const timeout = err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
+      throw new UpstreamError(service, 0, timeout ? "request timed out" : "network error");
     }
     if (res.status !== 429 || attempt === 1) break;
     await res.body?.cancel();
@@ -38,7 +41,7 @@ export async function fetchJson<T>(
   }
   res = res!;
   const text = await res.text();
-  if (!res.ok) throw new UpstreamError(service, res.status, `HTTP ${res.status}: ${text.slice(0, 300)}`);
+  if (!res.ok) throw new UpstreamError(service, res.status, `HTTP ${res.status}: ${redact(text.slice(0, 300), url)}`);
   try {
     return JSON.parse(text) as T;
   } catch {
@@ -58,3 +61,17 @@ function retryDelayMs(res: Response): number {
 }
 
 const defaultSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/** Remove the request URL and anything that looks like a credential from upstream text. */
+export function redact(text: string, url: string): string {
+  let out = text;
+  try {
+    const u = new URL(url);
+    for (const secret of [u.href, u.pathname.length > 1 ? u.pathname : "", u.search]) {
+      if (secret) out = out.split(secret).join("[redacted]");
+    }
+  } catch {
+    /* not a URL */
+  }
+  return out.replace(/(api[-_]?key|token|secret)=([^&\s"']+)/gi, "$1=[redacted]");
+}

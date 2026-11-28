@@ -343,7 +343,7 @@ export const operationsByName = new Map(operations.map((o) => [o.name, o]));
 export function validateArgs(schema: JsonSchema, raw: Record<string, unknown>, fromQuery: boolean): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const key of Object.keys(raw)) {
-    if (!(key in schema.properties)) throw badRequest(`unknown parameter: ${key}`);
+    if (!Object.hasOwn(schema.properties, key)) throw badRequest(`unknown parameter: ${key}`);
   }
   for (const [key, prop] of Object.entries(schema.properties)) {
     let v = raw[key];
