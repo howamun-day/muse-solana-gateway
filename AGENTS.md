@@ -46,6 +46,7 @@ chat, and never write it into Memory.md, files, code or logs.
   Only the Jupiter route instruction prefix is decoded by hand (no library decoder exists); see `src/solana/inspect.ts`.
 - Operator guides (Japanese) live in `docs/`: setup, muse, limits, security, operations, architecture.
 - Verify every change with `pnpm run check` (typecheck, vitest, `wrangler deploy --dry-run`); CI (`.github/workflows/ci.yml`) runs the same steps.
+- After updating GitHub Actions, run `pinact run --exclude '^github/gh-actions-lock$'` and `gh actions-lock --no-narrow` to refresh SHA pins and `.github/workflows/actions.lock`. Resolve the verifier's `verify/v*` tag to its commit SHA separately because pinact does not recognize the tag format. CI runs `gh-actions-lock --verify`.
 - Deploy with `pnpm run deploy` (`pnpm deploy` is pnpm's own workspace command, not the script).
 - Layout:
   - `src/operations.ts` defines every API operation once; REST routes (`src/app.ts`), MCP tools (`src/mcp.ts`) and `/openapi.json` (`src/openapi.ts`) are generated from it.
