@@ -29,7 +29,7 @@ interface ParsedTokenAccount {
   };
 }
 
-export class SolanaRpc {
+export class SolanaRpc implements BalanceProvider {
   constructor(
     private readonly fetcher: FetchLike,
     private readonly url: string,
@@ -73,6 +73,65 @@ export class SolanaRpc {
           decimals: info.tokenAmount.decimals,
           uiAmount: info.tokenAmount.uiAmountString,
           programId,
+        });
+      }
+    }
+    return out;
+  }
+}
+
+/** What trading and wallet views need: native and SPL balances of an owner. */
+export interface BalanceProvider {
+  getBalance(address: string): Promise<bigint>;
+  getTokenBalances(owner: string): Promise<TokenBalance[]>;
+}
+
+interface UltraHoldings {
+  amount: string;
+  tokens?: Record<
+    string,
+    { account: string; amount: string; uiAmountString?: string; decimals: number; programId: string }[]
+  >;
+}
+
+/**
+ * Fallback when no SOLANA_RPC_URL is configured: Jupiter's holdings endpoint.
+ * It is deprecated upstream (Ultra API), so a real RPC is recommended.
+ */
+export class JupiterHoldings implements BalanceProvider {
+  constructor(
+    private readonly fetcher: FetchLike,
+    private readonly apiKey: string | undefined,
+  ) {}
+
+  private fetchHoldings(address: string): Promise<UltraHoldings> {
+    const headers: Record<string, string> = { accept: "application/json" };
+    if (this.apiKey) headers["x-api-key"] = this.apiKey;
+    return fetchJson<UltraHoldings>(
+      this.fetcher,
+      "jupiter-holdings",
+      `https://api.jup.ag/ultra/v1/holdings/${encodeURIComponent(address)}`,
+      { headers },
+    );
+  }
+
+  async getBalance(address: string): Promise<bigint> {
+    const h = await this.fetchHoldings(address);
+    return BigInt(h.amount ?? "0");
+  }
+
+  async getTokenBalances(owner: string): Promise<TokenBalance[]> {
+    const h = await this.fetchHoldings(owner);
+    const out: TokenBalance[] = [];
+    for (const [mint, accounts] of Object.entries(h.tokens ?? {})) {
+      for (const a of accounts) {
+        out.push({
+          mint,
+          account: a.account,
+          amount: BigInt(a.amount),
+          decimals: a.decimals,
+          uiAmount: a.uiAmountString ?? a.amount,
+          programId: a.programId,
         });
       }
     }

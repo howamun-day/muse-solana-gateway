@@ -55,7 +55,8 @@ export interface Config {
   jupiterExcludeRouters: string;
   allowedPrograms: ReadonlySet<string>;
   denyMints: ReadonlySet<string>;
-  rpcUrl: string;
+  /** Empty when unset: balances then come from Jupiter holdings. */
+  rpcUrl: string | undefined;
   jupiterApiKey: string | undefined;
   repoUrl: string;
 }
@@ -76,7 +77,7 @@ export function loadConfig(env: Env): Config {
     jupiterExcludeRouters: env.JUPITER_EXCLUDE_ROUTERS ?? "jupiterz,dflow,okx",
     allowedPrograms: new Set([...DEFAULT_ALLOWED_PROGRAMS, ...parseProgramList(env.EXTRA_ALLOWED_PROGRAMS)]),
     denyMints: new Set(parseProgramList(env.DENY_MINTS)),
-    rpcUrl: env.SOLANA_RPC_URL || "https://api.mainnet-beta.solana.com",
+    rpcUrl: env.SOLANA_RPC_URL || undefined,
     jupiterApiKey: env.JUPITER_API_KEY || undefined,
     repoUrl: env.REPO_URL ?? "https://github.com/howamun-day/muse-solana-gateway",
   };

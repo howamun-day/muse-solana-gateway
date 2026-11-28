@@ -11,9 +11,12 @@ export interface JupiterOrder {
   outAmount: string;
   otherAmountThreshold?: string;
   slippageBps?: number;
-  /** Percentage points (e.g. 1.5 means 1.5%). May arrive as a string. */
+  /** Percent (e.g. 1.5 means 1.5%). */
   priceImpact?: number | string;
+  /** Fraction (e.g. 0.015 means 1.5%), usually a string. */
   priceImpactPct?: number | string;
+  inUsdValue?: number;
+  outUsdValue?: number;
   router?: string;
   mode?: string;
   feeBps?: number;
@@ -133,10 +136,21 @@ export class JupiterClient {
   }
 }
 
-/** Jupiter reports price impact in percentage points; normalise to a number. */
+/**
+ * Price impact in percent (1.5 means 1.5%), as a non-negative number.
+ * Swap V2 returns `priceImpact` in percent and `priceImpactPct` as a fraction
+ * (e.g. priceImpact -0.0386 alongside priceImpactPct "-0.000386"); both
+ * observed with a negative sign meaning a loss. The magnitude is used so the
+ * cap is conservative regardless of sign convention.
+ */
 export function priceImpactPct(order: JupiterOrder): number | undefined {
-  const raw = order.priceImpact ?? order.priceImpactPct;
-  if (raw === undefined || raw === null || raw === "") return undefined;
-  const n = typeof raw === "number" ? raw : Number(raw);
-  return Number.isFinite(n) ? Math.abs(n) : undefined;
+  const toNum = (v: unknown) => {
+    if (v === undefined || v === null || v === "") return undefined;
+    const n = typeof v === "number" ? v : Number(v);
+    return Number.isFinite(n) ? n : undefined;
+  };
+  const pct = toNum(order.priceImpact);
+  if (pct !== undefined) return Math.abs(pct);
+  const fraction = toNum(order.priceImpactPct);
+  return fraction !== undefined ? Math.abs(fraction * 100) : undefined;
 }

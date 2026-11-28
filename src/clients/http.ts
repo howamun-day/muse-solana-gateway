@@ -11,20 +11,32 @@ export class UpstreamError extends Error {
   }
 }
 
-/** GET/POST JSON with a timeout. Upstream bodies are truncated in errors. */
+const MAX_429_WAIT_MS = 2_500;
+
+/**
+ * GET/POST JSON with a timeout. Upstream bodies are truncated in errors.
+ * A 429 is retried once after a short wait: the upstream rejected the request
+ * without processing it, so the retry cannot duplicate a side effect.
+ */
 export async function fetchJson<T>(
   fetcher: FetchLike,
   service: string,
   url: string,
-  init: RequestInit & { timeoutMs?: number } = {},
+  init: RequestInit & { timeoutMs?: number; sleep?: (ms: number) => Promise<void> } = {},
 ): Promise<T> {
-  const { timeoutMs = 15_000, ...rest } = init;
-  let res: Response;
-  try {
-    res = await fetcher(url, { ...rest, signal: AbortSignal.timeout(timeoutMs) });
-  } catch (err) {
-    throw new UpstreamError(service, 0, err instanceof Error ? err.message : "request failed");
+  const { timeoutMs = 15_000, sleep = defaultSleep, ...rest } = init;
+  let res: Response | undefined;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      res = await fetcher(url, { ...rest, signal: AbortSignal.timeout(timeoutMs) });
+    } catch (err) {
+      throw new UpstreamError(service, 0, err instanceof Error ? err.message : "request failed");
+    }
+    if (res.status !== 429 || attempt === 1) break;
+    await res.body?.cancel();
+    await sleep(retryDelayMs(res));
   }
+  res = res!;
   const text = await res.text();
   if (!res.ok) throw new UpstreamError(service, res.status, `HTTP ${res.status}: ${text.slice(0, 300)}`);
   try {
@@ -33,3 +45,16 @@ export async function fetchJson<T>(
     throw new UpstreamError(service, res.status, "invalid JSON response");
   }
 }
+
+function retryDelayMs(res: Response): number {
+  const retryAfter = Number(res.headers.get("retry-after"));
+  if (Number.isFinite(retryAfter) && retryAfter > 0) return Math.min(retryAfter * 1000, MAX_429_WAIT_MS);
+  const reset = Number(res.headers.get("x-ratelimit-reset"));
+  if (Number.isFinite(reset) && reset > 0) {
+    const ms = reset * 1000 - Date.now();
+    if (ms > 0) return Math.min(ms, MAX_429_WAIT_MS);
+  }
+  return MAX_429_WAIT_MS;
+}
+
+const defaultSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));

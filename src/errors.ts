@@ -37,6 +37,18 @@ export function toErrorResponse(err: unknown): { status: number; body: ErrorBody
       body: { error: { code: "transaction_rejected", message: `refused to sign: ${err.message}` } },
     };
   }
+  if (err instanceof UpstreamError && err.status === 429) {
+    return {
+      status: 503,
+      body: {
+        error: {
+          code: "upstream_rate_limited",
+          message: `${err.service} is rate limiting the gateway; wait and retry later`,
+          details: { service: err.service },
+        },
+      },
+    };
+  }
   if (err instanceof UpstreamError) {
     return {
       status: 502,

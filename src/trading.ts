@@ -4,7 +4,7 @@
 
 import type { JupiterClient, JupiterOrder } from "./clients/jupiter";
 import { priceImpactPct } from "./clients/jupiter";
-import type { SolanaRpc } from "./clients/rpc";
+import type { BalanceProvider } from "./clients/rpc";
 import {
   BASE_MINTS,
   type Config,
@@ -14,6 +14,7 @@ import {
   decimalToAtomic,
   describeLimits,
 } from "./config";
+import { UpstreamError } from "./clients/http";
 import { ApiError, badRequest, policyViolation } from "./errors";
 import { isSolanaAddress } from "./solana/base58";
 import { base64ToBytes, bytesToBase64 } from "./solana/bytes";
@@ -78,7 +79,7 @@ export interface TradeStore {
 export interface TradingDeps {
   config: Config;
   jupiter: JupiterClient;
-  rpc: SolanaRpc;
+  rpc: BalanceProvider;
   signer: Signer;
   store: TradeStore;
   now: () => number;
@@ -96,6 +97,7 @@ interface ResolvedRequest {
   slippageBps: number;
   kind: TradeKind;
   reason: string | null;
+  balanceShortfall: string | null;
 }
 
 export interface Evaluation {
@@ -115,7 +117,13 @@ export function resolveMint(value: unknown, field: string): string {
   return value;
 }
 
-async function resolveRequest(deps: TradingDeps, req: SwapRequest): Promise<ResolvedRequest> {
+/**
+ * Validate a swap request and resolve the input amount against the live
+ * wallet balance. With `strictBalance` (execution) a shortfall throws; for
+ * quotes it is reported in `balanceShortfall` so the agent can research
+ * trades before funding the wallet.
+ */
+async function resolveRequest(deps: TradingDeps, req: SwapRequest, strictBalance: boolean): Promise<ResolvedRequest> {
   const { config } = deps;
   const inputMint = resolveMint(req.inputMint, "inputMint");
   const outputMint = resolveMint(req.outputMint, "outputMint");
@@ -146,7 +154,11 @@ async function resolveRequest(deps: TradingDeps, req: SwapRequest): Promise<Reso
     const accounts = (await deps.rpc.getTokenBalances(deps.signer.address)).filter((t) => t.mint === inputMint);
     balance = accounts.reduce((sum, t) => sum + t.amount, 0n);
     inputDecimals = accounts[0]?.decimals ?? -1;
-    if (balance === 0n || inputDecimals < 0) {
+    if (inputDecimals < 0 && !strictBalance) {
+      const info = await deps.jupiter.searchTokens(inputMint).catch(() => []);
+      inputDecimals = info.find((t) => t.id === inputMint)?.decimals ?? -1;
+    }
+    if (inputDecimals < 0) {
       throw new ApiError(422, "insufficient_balance", "wallet holds none of the input token");
     }
   }
@@ -171,18 +183,39 @@ async function resolveRequest(deps: TradingDeps, req: SwapRequest): Promise<Reso
     amount = (balance * BigInt(Math.round(pct * 100))) / 10_000n;
   }
 
-  if (amount <= 0n) throw badRequest("amount must be greater than zero");
+  if (amount <= 0n) {
+    if (req.percent !== undefined) throw new ApiError(422, "insufficient_balance", "spendable balance of the input token is zero");
+    throw badRequest("amount must be greater than zero");
+  }
+  let balanceShortfall: string | null = null;
   if (amount > balance) {
     const spendable = atomicToDecimal(balance, inputDecimals);
     const note = inputMint === SOL_MINT ? ` (after keeping ${atomicToDecimal(config.minSolReserveLamports, 9)} SOL reserved for fees)` : "";
-    throw new ApiError(422, "insufficient_balance", `amount exceeds spendable balance ${spendable}${note}`);
+    balanceShortfall = `amount exceeds spendable balance ${spendable}${note}`;
+    if (strictBalance) throw new ApiError(422, "insufficient_balance", balanceShortfall);
   }
 
   const kind: TradeKind = BASE_MINTS.has(outputMint) ? "exit" : "buy";
-  return { inputMint, outputMint, amount, inputDecimals, balance, slippageBps, kind, reason };
+  return { inputMint, outputMint, amount, inputDecimals, balance, slippageBps, kind, reason, balanceShortfall };
+}
+
+/** Jupiter answers 400 when it cannot route a pair (e.g. "Failed to get quotes"). */
+async function getOrder(deps: TradingDeps, params: Parameters<JupiterClient["order"]>[0]): Promise<JupiterOrder> {
+  try {
+    return await deps.jupiter.order(params);
+  } catch (err) {
+    if (err instanceof UpstreamError && (err.status === 400 || err.status === 404)) {
+      throw new ApiError(422, "no_route", `Jupiter could not route this swap: ${err.message}`);
+    }
+    throw err;
+  }
 }
 
 async function valueInUsd(deps: TradingDeps, order: JupiterOrder): Promise<number | null> {
+  // Prefer Jupiter's own valuation of the order; fall back to the Price API.
+  for (const v of [order.inUsdValue, order.outUsdValue]) {
+    if (typeof v === "number" && Number.isFinite(v) && v >= 0) return v;
+  }
   try {
     const prices = await deps.jupiter.prices([order.inputMint, order.outputMint]);
     const side = (mint: string, amount: string): number | null => {
@@ -257,8 +290,8 @@ function summarizeOrder(order: JupiterOrder) {
 
 /** Quote a swap and report whether the gateway policy would allow it. Never signs. */
 export async function quoteSwap(deps: TradingDeps, req: SwapRequest) {
-  const r = await resolveRequest(deps, req);
-  const order = await deps.jupiter.order({
+  const r = await resolveRequest(deps, req, false);
+  const order = await getOrder(deps, {
     inputMint: r.inputMint,
     outputMint: r.outputMint,
     amount: r.amount,
@@ -267,6 +300,7 @@ export async function quoteSwap(deps: TradingDeps, req: SwapRequest) {
   });
   const usdValue = await valueInUsd(deps, order);
   const ev = evaluate(deps, r, order, usdValue);
+  if (r.balanceShortfall) ev.violations.push(r.balanceShortfall);
   return {
     allowed: ev.violations.length === 0,
     violations: ev.violations,
@@ -280,9 +314,9 @@ export async function quoteSwap(deps: TradingDeps, req: SwapRequest) {
 /** Fetch a fresh order for our wallet, enforce policy, inspect, sign and execute. */
 export async function executeSwap(deps: TradingDeps, req: SwapRequest) {
   const { config, store, signer, jupiter } = deps;
-  const r = await resolveRequest(deps, req);
+  const r = await resolveRequest(deps, req, true);
 
-  const order = await jupiter.order({
+  const order = await getOrder(deps, {
     inputMint: r.inputMint,
     outputMint: r.outputMint,
     amount: r.amount,
