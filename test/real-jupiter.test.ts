@@ -1,11 +1,11 @@
 // Regression test against live Jupiter Swap V2 orders: the inspector must
 // accept real transactions and still reject them when an expectation is off.
 
+import { getAssociatedTokenAddressSync } from "@solana/spl-token";
+import { PublicKey, VersionedTransaction } from "@solana/web3.js";
 import { describe, expect, it } from "vitest";
 import rawFixtures from "./fixtures/jupiter-v2-orders.json";
 import { SOL_MINT } from "../src/config";
-import { decodeBase58 } from "../src/solana/base58";
-import { base64ToBytes } from "../src/solana/bytes";
 import {
   DEFAULT_ALLOWED_PROGRAMS,
   type InspectOptions,
@@ -14,8 +14,6 @@ import {
   TransactionRejected,
   inspectSwapTransaction,
 } from "../src/solana/inspect";
-import { associatedTokenAddress } from "../src/solana/pda";
-import { type ParsedTransaction, parseTransaction, signerIndex } from "../src/solana/transaction";
 import { randomKey } from "./helpers";
 
 interface Fixture {
@@ -28,19 +26,25 @@ interface Fixture {
 
 const fixtures = rawFixtures as Fixture[];
 
-async function atas(owner: string, mints: string[]): Promise<Set<string>> {
-  const unique = [...new Set(mints)];
-  return new Set(await Promise.all(unique.flatMap((m) => TOKEN_PROGRAMS.map((p) => associatedTokenAddress(owner, m, p)))));
+/** ATAs under both token programs. allowOwnerOffCurve: one fixture taker is an off-curve (PDA) address. */
+function atas(owner: string, mints: string[]): Set<string> {
+  const out = new Set<string>();
+  for (const mint of new Set(mints)) {
+    for (const program of TOKEN_PROGRAMS) {
+      out.add(getAssociatedTokenAddressSync(new PublicKey(mint), new PublicKey(owner), true, program).toBase58());
+    }
+  }
+  return out;
 }
 
-async function setup(f: Fixture): Promise<{ tx: ParsedTransaction; opts: InspectOptions }> {
-  const tx = parseTransaction(base64ToBytes(f.order.transaction));
+function setup(f: Fixture): { tx: VersionedTransaction; opts: InspectOptions } {
+  const tx = VersionedTransaction.deserialize(Buffer.from(f.order.transaction, "base64"));
   const opts: InspectOptions = {
-    wallet: decodeBase58(f.taker),
+    wallet: new PublicKey(f.taker),
     allowedPrograms: new Set(DEFAULT_ALLOWED_PROGRAMS),
     outputMint: f.outputMint,
-    walletTokenAccounts: await atas(f.taker, [f.inputMint, f.outputMint, SOL_MINT]),
-    outputTokenAccounts: await atas(f.taker, [f.outputMint]),
+    walletTokenAccounts: atas(f.taker, [f.inputMint, f.outputMint, SOL_MINT]),
+    outputTokenAccounts: atas(f.taker, [f.outputMint]),
     expectedInAmount: BigInt(f.order.inAmount),
     expectedOutAmount: BigInt(f.order.outAmount),
     maxSlippageBps: 300,
@@ -51,29 +55,29 @@ async function setup(f: Fixture): Promise<{ tx: ParsedTransaction; opts: Inspect
   return { tx, opts };
 }
 
-const expectRejected = (tx: ParsedTransaction, opts: InspectOptions, pattern: RegExp) => {
+const expectRejected = (tx: VersionedTransaction, opts: InspectOptions, pattern: RegExp) => {
   expect(() => inspectSwapTransaction(tx, opts)).toThrow(TransactionRejected);
   expect(() => inspectSwapTransaction(tx, opts)).toThrow(pattern);
 };
 
 describe("real Jupiter Swap V2 orders", () => {
-  it("has fixtures", () => {
+  it("has fixtures, including an off-curve taker", () => {
     expect(fixtures.length).toBeGreaterThanOrEqual(4);
+    expect(fixtures.some((f) => !PublicKey.isOnCurve(new PublicKey(f.taker).toBytes()))).toBe(true);
   });
 
   for (const f of fixtures) {
     describe(f.name, () => {
-      it("parses as an unsigned v0 transaction with the taker as fee payer", async () => {
-        const { tx, opts } = await setup(f);
+      it("deserializes as an unsigned v0 transaction with the taker as fee payer", () => {
+        const { tx, opts } = setup(f);
         expect(tx.version).toBe(0);
-        expect(signerIndex(tx, opts.wallet)).toBe(0);
+        expect(tx.message.staticAccountKeys[0]!.equals(opts.wallet)).toBe(true);
         expect(tx.signatures[0]).toEqual(new Uint8Array(64));
       });
 
-      it("passes inspection", async () => {
-        const { tx, opts } = await setup(f);
+      it("passes inspection", () => {
+        const { tx, opts } = setup(f);
         const res = inspectSwapTransaction(tx, opts);
-        expect(res.signerIndex).toBe(0);
         expect(res.routes).toHaveLength(1);
         expect(["route_v2", "shared_accounts_route_v2"]).toContain(res.routes[0]);
         expect(res.programs).toContain(PROGRAMS.jupiterV6);
@@ -82,52 +86,51 @@ describe("real Jupiter Swap V2 orders", () => {
         if (f.inputMint === SOL_MINT) expect(res.topLevelSolOutLamports).toBeGreaterThanOrEqual(BigInt(f.order.inAmount));
       });
 
-      it("is rejected for a different taker", async () => {
-        const { tx, opts } = await setup(f);
+      it("is rejected for a different taker", () => {
+        const { tx, opts } = setup(f);
         expectRejected(tx, { ...opts, wallet: randomKey() }, /not a required signer/);
-        // the other real taker is not a signer either
         const other = fixtures.find((x) => x.taker !== f.taker)!;
-        expectRejected(tx, { ...opts, wallet: decodeBase58(other.taker) }, /not a required signer/);
+        expectRejected(tx, { ...opts, wallet: new PublicKey(other.taker) }, /not a required signer/);
       });
 
-      it("is rejected when no output token account is known", async () => {
-        const { tx, opts } = await setup(f);
+      it("is rejected when no output token account is known", () => {
+        const { tx, opts } = setup(f);
         expectRejected(tx, { ...opts, outputTokenAccounts: new Set() }, /output does not go to the wallet/);
-        // the input mint's ATAs are not acceptable outputs
-        expectRejected(tx, { ...opts, outputTokenAccounts: await atas(f.taker, [f.inputMint]) }, /output does not go to the wallet/);
+        expectRejected(tx, { ...opts, outputTokenAccounts: atas(f.taker, [f.inputMint]) }, /output does not go to the wallet/);
       });
 
-      it("is rejected when the expected in_amount is off by one", async () => {
-        const { tx, opts } = await setup(f);
+      it("is rejected when the expected in_amount is off by one", () => {
+        const { tx, opts } = setup(f);
         expectRejected(tx, { ...opts, expectedInAmount: opts.expectedInAmount + 1n }, /route spends/);
         expectRejected(tx, { ...opts, expectedInAmount: opts.expectedInAmount - 1n }, /route spends/);
       });
 
-      it("is rejected when the expected quote is higher than the route's", async () => {
-        const { tx, opts } = await setup(f);
+      it("is rejected when the expected quote is higher than the route's", () => {
+        const { tx, opts } = setup(f);
         expectRejected(tx, { ...opts, expectedOutAmount: opts.expectedOutAmount + 1n }, /below the order/);
       });
 
-      it("is rejected with maxSlippageBps 299", async () => {
-        const { tx, opts } = await setup(f);
+      it("is rejected with maxSlippageBps 299", () => {
+        const { tx, opts } = setup(f);
         expectRejected(tx, { ...opts, maxSlippageBps: 299 }, /slippage 300bps exceeds max 299/);
       });
 
-      it("is rejected with a tighter priority fee cap or SOL overhead", async () => {
-        const { tx, opts } = await setup(f);
+      it("is rejected with a tighter priority fee cap or SOL allowance", () => {
+        const { tx, opts } = setup(f);
         const res = inspectSwapTransaction(tx, opts);
-        if (res.priorityFeeLamports > 0n) {
-          expectRejected(tx, { ...opts, maxPriorityFeeLamports: res.priorityFeeLamports - 1n }, /priority fee/);
-        }
-        if (res.topLevelSolOutLamports > 0n) {
-          expectRejected(tx, { ...opts, swapInputLamports: 0n, maxSolOverheadLamports: 0n }, /SOL outflow/);
-        }
+        if (res.priorityFeeLamports > 0n) expectRejected(tx, { ...opts, maxPriorityFeeLamports: res.priorityFeeLamports - 1n }, /priority fee/);
+        if (res.topLevelSolOutLamports > 0n) expectRejected(tx, { ...opts, swapInputLamports: 0n, maxSolOverheadLamports: 0n }, /SOL outflow/);
       });
 
-      it("is rejected when the Jupiter program is not allowlisted", async () => {
-        const { tx, opts } = await setup(f);
-        const allowed = new Set(DEFAULT_ALLOWED_PROGRAMS.filter((p) => p !== PROGRAMS.jupiterV6));
-        expectRejected(tx, { ...opts, allowedPrograms: allowed }, /not in the allowlist/);
+      it("is rejected when the Jupiter program is not allowlisted", () => {
+        const { tx, opts } = setup(f);
+        expectRejected(tx, { ...opts, allowedPrograms: new Set(DEFAULT_ALLOWED_PROGRAMS.filter((p) => p !== PROGRAMS.jupiterV6)) }, /not in the allowlist/);
+      });
+
+      it("still passes after the gateway's signing round trip", () => {
+        const { tx, opts } = setup(f);
+        const back = VersionedTransaction.deserialize(tx.serialize());
+        expect(() => inspectSwapTransaction(back, opts)).not.toThrow();
       });
     });
   }

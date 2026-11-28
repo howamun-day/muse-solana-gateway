@@ -2,16 +2,15 @@ import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { UpstreamError } from "../src/clients/http";
 import { SOL_MINT, USDC_MINT } from "../src/config";
 import { ApiError } from "../src/errors";
-import { encodeBase58 } from "../src/solana/base58";
-import { base64ToBytes, bytesToBase64 } from "../src/solana/bytes";
+import { getAssociatedTokenAddressSync } from "@solana/spl-token";
+import { Keypair, type PublicKey, VersionedTransaction } from "@solana/web3.js";
+import bs58 from "bs58";
 import { TransactionRejected } from "../src/solana/inspect";
 import { type Signer, loadSigner } from "../src/solana/keypair";
-import { parseTransaction, signerIndex } from "../src/solana/transaction";
 import { DAY_MS, type SwapRequest, executeSwap, quoteSwap, resolveMint } from "../src/trading";
 import { FakeWorld, MemoryStore, TOKEN, TOKEN_B, makeDeps, testConfig } from "./fakes";
-import { JUP_DISC, buildSwapTx, generateKeypair, ix, jsonResponse, jupIx, key, randomAddress, randomKey, routeV2, verifyEd25519 } from "./helpers";
+import { JUP_DISC, buildSwapTx, ix, jsonResponse, jupIx, key, randomAddress, randomKey, rawIx, routeV2, toBase64, verifyEd25519 } from "./helpers";
 import { PROGRAMS } from "../src/solana/inspect";
-import { associatedTokenAddress } from "../src/solana/pda";
 
 
 let signer: Signer;
@@ -20,7 +19,7 @@ let store: MemoryStore;
 const NOW = 1_800_000_000_000;
 
 beforeAll(async () => {
-  signer = await loadSigner(encodeBase58((await generateKeypair()).secret));
+  signer = loadSigner(bs58.encode(Keypair.generate().secretKey));
 });
 
 beforeEach(() => {
@@ -326,7 +325,7 @@ describe("executeSwap", () => {
   it("signs the order's transaction correctly, executes it and records success", async () => {
     let unsigned: Uint8Array | undefined;
     world.orderOverride = (_p, def) => {
-      unsigned = base64ToBytes(def.transaction as string);
+      unsigned = Buffer.from(def.transaction as string, "base64");
       return def;
     };
     const res = await executeSwap(deps(), buy({ reason: "momentum" }));
@@ -336,16 +335,22 @@ describe("executeSwap", () => {
     expect(world.executes).toHaveLength(1);
     expect(world.executes[0]!.requestId).toBe("req-0");
 
-    const signedBytes = base64ToBytes(world.executes[0]!.signedTransaction);
-    const tx = parseTransaction(signedBytes);
-    const idx = signerIndex(tx, signer.publicKey);
+    const signedBytes = Buffer.from(world.executes[0]!.signedTransaction, "base64");
+    const tx = VersionedTransaction.deserialize(signedBytes);
+    const idx = tx.message.staticAccountKeys.findIndex((k) => k.equals(signer.publicKey));
     expect(idx).toBe(0);
-    expect(await verifyEd25519(signer.publicKey, tx.signatures[idx]!, tx.message)).toBe(true);
+    const message = tx.message.serialize();
+    expect(await verifyEd25519(signer.publicKey.toBytes(), tx.signatures[idx]!, message)).toBe(true);
+    // a tampered message does not verify
+    const tampered = message.slice();
+    tampered[tampered.length - 1]! ^= 1;
+    expect(await verifyEd25519(signer.publicKey.toBytes(), tx.signatures[idx]!, tampered)).toBe(false);
     // only the signature slot changed
-    const orig = parseTransaction(unsigned!);
-    expect(tx.message).toEqual(orig.message);
+    const orig = VersionedTransaction.deserialize(unsigned!);
+    expect(Buffer.from(orig.message.serialize()).equals(Buffer.from(message))).toBe(true);
     expect(signedBytes.length).toBe(unsigned!.length);
     expect(orig.signatures[0]).toEqual(new Uint8Array(64));
+    expect(signedBytes.subarray(65).equals(Buffer.from(unsigned!).subarray(65))).toBe(true);
 
     expect(res).toMatchObject({
       tradeId: 1,
@@ -376,10 +381,11 @@ describe("executeSwap", () => {
   });
 
   it("routes output to the wallet's real derived ATA (Token and Token-2022) or wSOL ATA for SOL", async () => {
-    const tokenAta = await associatedTokenAddress(signer.address, TOKEN, PROGRAMS.token);
+    const ata = (mint: string, program: string) => getAssociatedTokenAddressSync(key(mint), signer.publicKey, false, key(program)).toBase58();
+    const tokenAta = ata(TOKEN, PROGRAMS.token);
     let seenDest: string | undefined;
     world.txOptions = (_p, a) => {
-      seenDest = encodeBase58(a.out);
+      seenDest = a.out.toBase58();
       return {};
     };
     await executeSwap(deps(), buy());
@@ -387,10 +393,10 @@ describe("executeSwap", () => {
 
     world.outputTokenProgram = PROGRAMS.token2022;
     expect((await executeSwap(deps(), buy())).status).toBe("success");
-    expect(seenDest).toBe(await associatedTokenAddress(signer.address, TOKEN, PROGRAMS.token2022));
+    expect(seenDest).toBe(ata(TOKEN, PROGRAMS.token2022));
 
     expect((await executeSwap(deps(), { inputMint: TOKEN, outputMint: "SOL", percent: 10 })).status).toBe("success");
-    expect(seenDest).toBe(await associatedTokenAddress(signer.address, "So11111111111111111111111111111111111111112", PROGRAMS.token));
+    expect(seenDest).toBe(ata(SOL_MINT, PROGRAMS.token));
   });
 
   it("rejects route output into a non-derived account even if the tx creates it for the wallet", async () => {
@@ -583,10 +589,10 @@ describe("executeSwap", () => {
       ["route slippage above the requested slippage", (_p, a) => ({ routeArgs: { ...a.args, slippageBps: a.args.slippageBps + 1 } }), /route slippage 301bps exceeds max 300/],
       ["two Jupiter routes", (_p, a) => ({ extra: [routeV2({ authority: signer.publicKey, dest: a.out, destMint: key(TOKEN), ...a.args })] }), /more than one Jupiter route/],
       ["exact-out v2 route", (_p, a) => ({ route: routeV2({ authority: signer.publicKey, dest: a.out, destMint: key(TOKEN), ...a.args }, JUP_DISC.exactOutRouteV2) }), /unsupported/],
-      ["unknown Jupiter instruction", (_p, a) => ({ route: jupIx([1, 2, 3, 4, 5, 6, 7, 8], 10, { 0: signer.publicKey, 2: a.out }) }), /unknown or unsupported Jupiter/],
+      ["unknown Jupiter instruction", (_p, a) => ({ route: jupIx([1, 2, 3, 4, 5, 6, 7, 8], 10, { 0: signer.publicKey, 2: a.out }, undefined, signer.publicKey) }), /unknown or unsupported Jupiter/],
       ["ATA created for another owner", () => ({ extra: [ix.ataCreateIdempotent(signer.publicKey, randomKey(), randomKey(), key(TOKEN))] }), /for the wallet/],
       ["priority fee over cap", () => ({ cuLimit: 1_400_000, cuPriceMicroLamports: 10_000_000n }), /priority fee/],
-      ["unknown program", () => ({ extra: [{ program: randomAddress(), accounts: [signer.publicKey] }] }), /allowlist/],
+      ["unknown program", () => ({ extra: [rawIx(randomAddress(), [signer.publicKey], [])] }), /allowlist/],
       ["CloseAccount to attacker", () => ({ extra: [ix.closeAccount(randomKey(), randomKey(), signer.publicKey)] }), /CloseAccount/],
     ];
     for (const [name, txOptions, pattern] of cases) {
@@ -609,15 +615,17 @@ describe("executeSwap", () => {
 
     it("garbage transaction bytes", async () => {
       world.orderOverride = (_p, def) => ({ ...def, transaction: "AAAA" });
-      await expect(executeSwap(deps(), buy())).rejects.toThrow();
+      const err = await executeSwap(deps(), buy()).catch((e) => e);
+      expect(err).toBeInstanceOf(TransactionRejected);
+      expect(err.message).toMatch(/could not deserialize/);
       expect(world.executes).toHaveLength(0);
       expect(store.rows).toHaveLength(0);
     });
   });
 });
 
-function txFor(otherWallet: Uint8Array): string {
-  return bytesToBase64(
+function txFor(otherWallet: PublicKey): string {
+  return toBase64(
     buildSwapTx(otherWallet, { wsolAccount: randomKey(), outputAccount: randomKey(), outputMint: TOKEN, routeArgs: { inAmount: 50_000_000n, quotedOut: 150_000_000n, slippageBps: 300 } }),
   );
 }

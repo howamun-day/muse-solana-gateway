@@ -223,19 +223,22 @@ export function inspectSwapTransaction(tx: VersionedTransaction, opts: InspectOp
 
     switch (program) {
       case PROGRAMS.computeBudget: {
+        // SetLoadedAccountsDataSizeLimit (tag 4, u32 arg) only lowers a limit
+        // and is unknown to web3.js v1's decoder, so allow it explicitly.
+        if (d[0] === 4 && d.length === 5) break;
         const cbIx = toInstruction(ix);
-        let type: string;
         try {
-          type = ComputeBudgetInstruction.decodeInstructionType(cbIx);
-        } catch {
-          throw new TransactionRejected(`compute budget instruction ${d[0]} is not allowed`);
-        }
-        if (type === "SetComputeUnitLimit") {
-          cuLimit = BigInt(ComputeBudgetInstruction.decodeSetComputeUnitLimit(cbIx).units);
-        } else if (type === "SetComputeUnitPrice") {
-          cuPriceMicroLamports = BigInt(ComputeBudgetInstruction.decodeSetComputeUnitPrice(cbIx).microLamports);
-        } else if (type !== "RequestHeapFrame") {
-          throw new TransactionRejected(`compute budget instruction ${type} is not allowed`);
+          const type = ComputeBudgetInstruction.decodeInstructionType(cbIx);
+          if (type === "SetComputeUnitLimit") {
+            cuLimit = BigInt(ComputeBudgetInstruction.decodeSetComputeUnitLimit(cbIx).units);
+          } else if (type === "SetComputeUnitPrice") {
+            cuPriceMicroLamports = BigInt(ComputeBudgetInstruction.decodeSetComputeUnitPrice(cbIx).microLamports);
+          } else if (type !== "RequestHeapFrame") {
+            throw new TransactionRejected(`compute budget instruction ${type} is not allowed`);
+          }
+        } catch (err) {
+          if (err instanceof TransactionRejected) throw err;
+          throw new TransactionRejected(`compute budget instruction ${d[0]} is not allowed or malformed`);
         }
         break;
       }

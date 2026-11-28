@@ -7,10 +7,10 @@ import { JupiterHoldings } from "../src/clients/rpc";
 import { type Config, type Env, SOL_MINT, USDC_MINT, loadConfig } from "../src/config";
 import { PROGRAMS } from "../src/solana/inspect";
 import type { Signer } from "../src/solana/keypair";
-import { bytesToBase64 } from "../src/solana/bytes";
 import type { NewTrade, TradeRecord, TradeStatus, TradeStore, TradingDeps } from "../src/trading";
-import { associatedTokenAddress } from "../src/solana/pda";
-import { type RouteArgs, type SwapTxOptions, buildSwapTx, jsonResponse, key, randomAddress } from "./helpers";
+import { getAssociatedTokenAddressSync } from "@solana/spl-token";
+import type { PublicKey } from "@solana/web3.js";
+import { type RouteArgs, type SwapTxOptions, buildSwapTx, jsonResponse, key, randomAddress, toBase64 } from "./helpers";
 
 export class MemoryStore implements TradeStore {
   paused = false;
@@ -76,9 +76,9 @@ export interface OrderParams {
 export type Reply = Record<string, unknown> | Response;
 
 export interface WalletAccounts {
-  wsol: Uint8Array;
-  out: Uint8Array;
-  input: Uint8Array;
+  wsol: PublicKey;
+  out: PublicKey;
+  input: PublicKey;
   /** Route args matching the order (in_amount, quoted_out, slippage). */
   args: RouteArgs;
 }
@@ -128,14 +128,15 @@ export class FakeWorld {
     return p ? (Number(amount) / 10 ** p.decimals) * p.usdPrice : undefined;
   }
 
-  async walletAccounts(p: OrderParams, outAmount: string): Promise<WalletAccounts> {
-    const owner = this.wallet.address;
-    const [wsol, out, input] = await Promise.all([
-      associatedTokenAddress(owner, SOL_MINT, PROGRAMS.token),
-      associatedTokenAddress(owner, p.outputMint, p.outputMint === SOL_MINT ? PROGRAMS.token : this.outputTokenProgram),
-      associatedTokenAddress(owner, p.inputMint, PROGRAMS.token),
-    ]);
-    return { wsol: key(wsol), out: key(out), input: key(input), args: { inAmount: p.amount, quotedOut: BigInt(outAmount), slippageBps: p.slippageBps } };
+  walletAccounts(p: OrderParams, outAmount: string): WalletAccounts {
+    const owner = this.wallet.publicKey;
+    const ata = (mint: string, program: string) => getAssociatedTokenAddressSync(key(mint), owner, false, key(program));
+    return {
+      wsol: ata(SOL_MINT, PROGRAMS.token),
+      out: ata(p.outputMint, p.outputMint === SOL_MINT ? PROGRAMS.token : this.outputTokenProgram),
+      input: ata(p.inputMint, PROGRAMS.token),
+      args: { inAmount: p.amount, quotedOut: BigInt(outAmount), slippageBps: p.slippageBps },
+    };
   }
 
   async defaultOrder(p: OrderParams): Promise<Record<string, unknown>> {
@@ -158,7 +159,7 @@ export class FakeWorld {
       transaction: null,
     };
     if (p.taker) {
-      const accts = await this.walletAccounts(p, outAmount);
+      const accts = this.walletAccounts(p, outAmount);
       const opts: SwapTxOptions = {
         wsolAccount: accts.wsol,
         outputAccount: accts.out,
@@ -167,7 +168,7 @@ export class FakeWorld {
         wrapLamports: p.inputMint === SOL_MINT ? p.amount : 0n,
         ...this.txOptions(p, accts),
       };
-      order.transaction = bytesToBase64(buildSwapTx(this.wallet.publicKey, opts));
+      order.transaction = toBase64(buildSwapTx(this.wallet.publicKey, opts));
     }
     if (this.orderUsdValues && inUsd !== undefined) {
       order.inUsdValue = inUsd;
