@@ -12,39 +12,13 @@
 // Move it into a password manager and delete it from disk.
 
 import { spawnSync } from "node:child_process";
-import { webcrypto as crypto } from "node:crypto";
 import { writeFileSync } from "node:fs";
-
-const ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
-function base58(bytes) {
-  let zeros = 0;
-  while (zeros < bytes.length && bytes[zeros] === 0) zeros++;
-  const digits = [];
-  for (let i = zeros; i < bytes.length; i++) {
-    let carry = bytes[i];
-    for (let j = 0; j < digits.length; j++) {
-      carry += digits[j] << 8;
-      digits[j] = carry % 58;
-      carry = (carry / 58) | 0;
-    }
-    while (carry > 0) {
-      digits.push(carry % 58);
-      carry = (carry / 58) | 0;
-    }
-  }
-  return "1".repeat(zeros) + digits.reverse().map((d) => ALPHABET[d]).join("");
-}
+import { Keypair } from "@solana/web3.js";
+import bs58 from "bs58";
 
 const args = new Set(process.argv.slice(2));
-const { privateKey, publicKey } = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
-const jwk = await crypto.subtle.exportKey("jwk", privateKey);
-const seed = Buffer.from(jwk.d, "base64url");
-const pub = new Uint8Array(await crypto.subtle.exportKey("raw", publicKey));
-const secret = new Uint8Array(64);
-secret.set(seed, 0);
-secret.set(pub, 32);
-const address = base58(pub);
-const secretB58 = base58(secret);
+const keypair = Keypair.generate();
+const address = keypair.publicKey.toBase58();
 
 console.log(`Wallet address: ${address}`);
 
@@ -53,13 +27,13 @@ if (args.has("--dry-run")) {
 } else {
   if (!args.has("--no-backup")) {
     const file = `wallet-${address.slice(0, 8)}.keypair.json`;
-    writeFileSync(file, JSON.stringify(Array.from(secret)), { mode: 0o600, flag: "wx" });
+    writeFileSync(file, JSON.stringify(Array.from(keypair.secretKey)), { mode: 0o600, flag: "wx" });
     console.log(`Backup written to ./${file} (mode 600, gitignored).`);
     console.log("  -> Move it into a password manager, then delete the file.");
   }
   console.log("Uploading secret key with `wrangler secret put WALLET_SECRET_KEY` ...");
   const r = spawnSync("pnpm", ["exec", "wrangler", "secret", "put", "WALLET_SECRET_KEY"], {
-    input: secretB58,
+    input: bs58.encode(keypair.secretKey),
     stdio: ["pipe", "inherit", "inherit"],
   });
   if (r.status !== 0) {
@@ -68,4 +42,4 @@ if (args.has("--dry-run")) {
   }
   console.log("Done. Fund this address with a small amount of SOL only.");
 }
-secret.fill(0);
+keypair.secretKey.fill(0);

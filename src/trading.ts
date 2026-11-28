@@ -16,12 +16,10 @@ import {
 } from "./config";
 import { UpstreamError } from "./clients/http";
 import { ApiError, badRequest, policyViolation } from "./errors";
-import { isSolanaAddress } from "./solana/base58";
-import { base64ToBytes, bytesToBase64 } from "./solana/bytes";
-import { TOKEN_PROGRAMS, inspectSwapTransaction } from "./solana/inspect";
-import { associatedTokenAddress } from "./solana/pda";
-import type { Signer } from "./solana/keypair";
-import { parseTransaction, withSignature } from "./solana/transaction";
+import { getAssociatedTokenAddressSync } from "@solana/spl-token";
+import { PublicKey, VersionedTransaction } from "@solana/web3.js";
+import { TOKEN_PROGRAMS, TransactionRejected, inspectSwapTransaction } from "./solana/inspect";
+import { type Signer, isSolanaAddress } from "./solana/keypair";
 
 export interface SwapRequest {
   inputMint: string;
@@ -367,13 +365,15 @@ export async function executeSwap(deps: TradingDeps, req: SwapRequest) {
   const ev = evaluate(deps, r, order, usdValue);
   if (ev.violations.length > 0) throw policyViolation(ev.violations);
 
-  const serialized = base64ToBytes(order.transaction!);
-  const tx = parseTransaction(serialized);
-  const [walletTokenAccounts, outputTokenAccounts] = await Promise.all([
-    walletAtas(signer.address, [r.inputMint, r.outputMint, SOL_MINT]),
-    walletAtas(signer.address, [r.outputMint]),
-  ]);
-  const inspection = inspectSwapTransaction(tx, {
+  let tx: VersionedTransaction;
+  try {
+    tx = VersionedTransaction.deserialize(Buffer.from(order.transaction!, "base64"));
+  } catch {
+    throw new TransactionRejected("could not deserialize the Jupiter transaction");
+  }
+  const walletTokenAccounts = walletAtas(signer.publicKey, [r.inputMint, r.outputMint, SOL_MINT]);
+  const outputTokenAccounts = walletAtas(signer.publicKey, [r.outputMint]);
+  inspectSwapTransaction(tx, {
     wallet: signer.publicKey,
     outputMint: r.outputMint,
     walletTokenAccounts,
@@ -386,8 +386,9 @@ export async function executeSwap(deps: TradingDeps, req: SwapRequest) {
     maxSolOverheadLamports: config.maxSolOverheadLamports,
     maxPriorityFeeLamports: config.maxPriorityFeeLamports,
   });
-  const signature = await signer.sign(tx.message);
-  const signed = bytesToBase64(withSignature(serialized, tx, inspection.signerIndex, signature));
+  // Partial signing: other signature slots (e.g. a market maker) stay as they are.
+  signer.signTransaction(tx);
+  const signed = Buffer.from(tx.serialize()).toString("base64");
 
   const id = store.insert(
     {
@@ -440,10 +441,12 @@ export async function executeSwap(deps: TradingDeps, req: SwapRequest) {
 }
 
 /** The wallet's associated token accounts for `mints` under both token programs. */
-async function walletAtas(owner: string, mints: string[]): Promise<Set<string>> {
-  const unique = [...new Set(mints)];
-  const addresses = await Promise.all(
-    unique.flatMap((mint) => TOKEN_PROGRAMS.map((program) => associatedTokenAddress(owner, mint, program))),
-  );
-  return new Set(addresses);
+function walletAtas(owner: PublicKey, mints: string[]): Set<string> {
+  const out = new Set<string>();
+  for (const mint of new Set(mints)) {
+    for (const program of TOKEN_PROGRAMS) {
+      out.add(getAssociatedTokenAddressSync(new PublicKey(mint), owner, false, program).toBase58());
+    }
+  }
+  return out;
 }

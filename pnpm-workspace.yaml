@@ -1,5 +1,9 @@
 allowBuilds:
   esbuild: true
   workerd: true
+  # Optional native accelerators pulled in by @solana/web3.js; pure-JS fallbacks are used.
+  bigint-buffer: false
+  bufferutil: false
+  utf-8-validate: false
 # Refuse packages published less than 3 days ago (supply-chain protection).
 minimumReleaseAge: 4320

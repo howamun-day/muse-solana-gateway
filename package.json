@@ -13,6 +13,9 @@
     "cf-typegen": "wrangler types"
   },
   "dependencies": {
+    "@solana/spl-token": "0.4.15",
+    "@solana/web3.js": "1.99.0",
+    "bs58": "6.0.0",
     "hono": "4.13.18"
   },
   "devDependencies": {
