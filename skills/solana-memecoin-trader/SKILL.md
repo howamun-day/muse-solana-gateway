@@ -111,7 +111,7 @@ Exactly one of these per swap:
 - `amount`: base units as an integer string. SOL has 9 decimals: `"50000000"` = 0.05 SOL. Tokens use their `decimals`.
 - `uiAmount`: whole tokens as a decimal string: `"0.05"`. More decimals than the token has is an error.
 - `percent`: share of the spendable input balance, `(0, 100]`. `100` sells the whole token balance.
-  For SOL input, spendable = balance − `minSolReserve` (default 0.02 SOL), which is kept for fees and rent.
+  For SOL input, spendable = balance − `minSolReserve` (0.01 SOL in the supplied Worker config). The reserve is intended for fees and rent.
 
 Aliases for `inputMint` / `outputMint`: `SOL` (or `WSOL`), `USDC`, `USDT`. Everything else must be a mint address.
 

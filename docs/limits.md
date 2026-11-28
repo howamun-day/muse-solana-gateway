@@ -51,7 +51,7 @@
 
 ## SOL のリザーブと残高
 
-- `MIN_SOL_RESERVE`（既定 0.02 SOL）はスワップに使えません。手数料と rent のために常に残ります。SOL の `percent` 指定は、残高からこの分を引いた額に対する割合です。
+- `MIN_SOL_RESERVE`（Worker 設定では 0.01 SOL）は手数料と rent のための予備額です。SOL のスワップ入力額は、残高から予備額を引いた範囲に制限されます。`percent` 指定もその範囲を基準にします。
 - `execute_swap` で残高が足りなければ `422 insufficient_balance` を返します。`quote_swap` は残高不足を `violations` に入れて返すだけなので、入金前でも見積もりを取れます。
 - トランザクションがスワップ入力額とは別に送れる SOL は `MAX_SOL_OVERHEAD` まで、優先手数料は `MAX_PRIORITY_FEE_SOL` までです。新しいトークンを買うたびにトークンアカウントの rent（約 0.002 SOL）がかかります。
 

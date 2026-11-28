@@ -19,7 +19,7 @@ A Cloudflare Worker that lets an AI agent (Muse) trade Solana memecoins from a s
 | Market data | Jupiter Tokens / Price APIs, DexScreener pairs and boosts |
 | Execution | Jupiter Swap V2 (`order` / `execute`), Metis router only by default |
 | Pre-sign checks | Program allowlist, one ExactIn Jupiter route pinned to the order's amounts, slippage and the wallet's ATA, SOL only to wallet accounts, fee and outflow caps |
-| Risk limits | Per-buy and rolling 24h USD caps, slippage and price-impact caps, SOL reserve, deny list; exits from memecoins are never size-limited |
+| Risk limits | Per-buy and rolling 24h USD caps, slippage and price-impact caps, 0.01 SOL reserve in the supplied Worker config, deny list. Exits from memecoins are never size-limited |
 | State | One Durable Object (SQLite): serialized swaps, trade log, pause flag |
 | Auth | Constant-time bearer tokens, per-IP rate limit, separate admin token for the kill switch |
 | Solana libraries | `@solana/web3.js` v1, `@solana/spl-token`, `bs58` |

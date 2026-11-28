@@ -44,7 +44,7 @@ pnpm exec wrangler login
 | `BASE_SWAP_MAX_SLIPPAGE_BPS` | `"100"` | SOL/USDC/USDT 同士のスワップに使う、より厳しいスリッページ上限（bps） |
 | `DEFAULT_SLIPPAGE_BPS` | `"300"` | スリッページ未指定時の値（bps） |
 | `MAX_PRICE_IMPACT_PCT` | `"5"` | 価格インパクト上限（%）。買いと SOL/USDC/USDT 同士のスワップに適用 |
-| `MIN_SOL_RESERVE` | `"0.02"` | スワップで使わずに残す SOL（手数料・rent 用） |
+| `MIN_SOL_RESERVE` | `"0.01"` | SOL のスワップ入力額を計算するときに差し引く予備額（手数料・rent 用） |
 | `MAX_SOL_OVERHEAD` | `"0.01"` | トランザクションがスワップ入力額とは別に送れる SOL の上限（一時アカウントの rent など） |
 | `MAX_PRIORITY_FEE_SOL` | `"0.002"` | 優先手数料の上限（SOL） |
 | `JUPITER_EXCLUDE_ROUTERS` | `"jupiterz,dflow,okx"` | 除外する Jupiter ルーター。既定では Metis のみ使う。空にすると他ルーターも使うが、その多くは許可リスト外のプログラムを使うため署名前検査で拒否される |
@@ -134,7 +134,7 @@ curl -s -H "Authorization: Bearer $MUSE_API_TOKEN" "$GATEWAY_URL/v1/wallet"
 
 ## 9. ウォレットに入金する
 
-手順 6 のアドレスに、失ってもよい少額の SOL を送ります。`MIN_SOL_RESERVE`（既定 0.02 SOL）は手数料用に常に残るので、その分を上乗せしてください。新しいトークンを買うたびにトークンアカウントの rent（約 0.002 SOL）もかかります。
+手順 6 のアドレスに、失ってもよい少額の SOL を送ります。SOL のスワップ入力額を計算するときに `MIN_SOL_RESERVE`（Worker 設定では 0.01 SOL）が差し引かれるので、その分を上乗せしてください。新しいトークンの口座を作るときは rent（約 0.002 SOL）もかかります。
 
 入金後、もう一度 `/v1/wallet` で残高を確認します。
 

@@ -60,7 +60,7 @@ SOL and SPL / Token-2022 balances of the trading wallet with USD values, read li
     "sol": "0.412",
     "usdPrice": 182.4,
     "usdValue": 75.15,
-    "spendable": "0.392"
+    "spendable": "0.402"
   },
   "tokens": [
     {
@@ -78,7 +78,7 @@ SOL and SPL / Token-2022 balances of the trading wallet with USD values, read li
 }
 ```
 
-- `sol.spendable` = balance minus `MIN_SOL_RESERVE`. Swaps can never spend the reserve.
+- `sol.spendable` = balance minus `MIN_SOL_RESERVE`, floored at zero. This caps the SOL swap input. Fees and account rent can reduce the remaining balance.
 - Balances of several accounts for the same mint are summed.
 - `usdPrice` / `usdValue` are `null` when Jupiter has no price; `totalUsd` then excludes that token.
 - Tokens are sorted by `usdValue`, largest first.
@@ -98,7 +98,7 @@ Operator limits, pause state and the rolling 24h buy budget. No parameters.
   "baseSwapMaxSlippageBps": 100,
   "defaultSlippageBps": 300,
   "maxPriceImpactPct": 5,
-  "minSolReserve": "0.02",
+  "minSolReserve": "0.01",
   "deniedMints": [],
   "paused": false,
   "canTrade": true,
@@ -303,7 +303,7 @@ Classification: if `outputMint` is SOL, USDC or USDT the swap is an **exit**; an
     "baseSwapMaxSlippageBps": 100,
     "defaultSlippageBps": 300,
     "maxPriceImpactPct": 5,
-    "minSolReserve": "0.02",
+    "minSolReserve": "0.01",
     "deniedMints": [],
     "dailyBuyUsedUsd": 12.4
   }
