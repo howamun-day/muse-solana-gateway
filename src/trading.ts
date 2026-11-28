@@ -1,0 +1,368 @@
+// Swap preparation, policy evaluation and execution. All decisions about
+// *what* to trade come from the caller (Muse); this module only enforces the
+// operator's hard limits and makes sure the signed transaction is safe.
+
+import type { JupiterClient, JupiterOrder } from "./clients/jupiter";
+import { priceImpactPct } from "./clients/jupiter";
+import type { SolanaRpc } from "./clients/rpc";
+import {
+  BASE_MINTS,
+  type Config,
+  MINT_ALIASES,
+  SOL_MINT,
+  atomicToDecimal,
+  decimalToAtomic,
+  describeLimits,
+} from "./config";
+import { ApiError, badRequest, policyViolation } from "./errors";
+import { isSolanaAddress } from "./solana/base58";
+import { base64ToBytes, bytesToBase64 } from "./solana/bytes";
+import { inspectSwapTransaction } from "./solana/inspect";
+import type { Signer } from "./solana/keypair";
+import { parseTransaction, withSignature } from "./solana/transaction";
+
+export interface SwapRequest {
+  inputMint: string;
+  outputMint: string;
+  /** Exactly one of amount (base units), uiAmount (decimal) or percent (of balance). */
+  amount?: string;
+  uiAmount?: string;
+  percent?: number;
+  slippageBps?: number;
+  /** Free-text rationale from the agent, stored with the trade. */
+  reason?: string;
+}
+
+export type TradeKind = "buy" | "exit";
+export type TradeStatus = "pending" | "success" | "failed" | "unknown";
+
+export interface TradeRecord {
+  id: number;
+  createdAt: string;
+  kind: TradeKind;
+  status: TradeStatus;
+  inputMint: string;
+  outputMint: string;
+  inAmount: string;
+  expectedOutAmount: string;
+  outAmount: string | null;
+  usdValue: number | null;
+  priceImpactPct: number | null;
+  slippageBps: number;
+  signature: string | null;
+  error: string | null;
+  reason: string | null;
+}
+
+export interface NewTrade {
+  kind: TradeKind;
+  inputMint: string;
+  outputMint: string;
+  inAmount: string;
+  expectedOutAmount: string;
+  usdValue: number | null;
+  priceImpactPct: number | null;
+  slippageBps: number;
+  reason: string | null;
+}
+
+export interface TradeStore {
+  isPaused(): boolean;
+  /** USD value of buys that did not fail, created at or after `sinceMs`. */
+  buyUsdSince(sinceMs: number): number;
+  insert(trade: NewTrade, nowMs: number): number;
+  finish(id: number, patch: { status: TradeStatus; outAmount?: string | null; signature?: string | null; error?: string | null }): void;
+  list(limit: number): TradeRecord[];
+}
+
+export interface TradingDeps {
+  config: Config;
+  jupiter: JupiterClient;
+  rpc: SolanaRpc;
+  signer: Signer;
+  store: TradeStore;
+  now: () => number;
+}
+
+export const DAY_MS = 24 * 60 * 60 * 1000;
+const MAX_REASON_LENGTH = 1000;
+
+interface ResolvedRequest {
+  inputMint: string;
+  outputMint: string;
+  amount: bigint;
+  inputDecimals: number;
+  balance: bigint;
+  slippageBps: number;
+  kind: TradeKind;
+  reason: string | null;
+}
+
+export interface Evaluation {
+  kind: TradeKind;
+  usdValue: number | null;
+  priceImpactPct: number | null;
+  slippageBps: number;
+  violations: string[];
+  dailyBuyUsedUsd: number;
+}
+
+export function resolveMint(value: unknown, field: string): string {
+  if (typeof value !== "string" || value === "") throw badRequest(`${field} is required`);
+  const alias = MINT_ALIASES[value.toUpperCase()];
+  if (alias) return alias;
+  if (!isSolanaAddress(value)) throw badRequest(`${field} is not a valid mint address or alias`);
+  return value;
+}
+
+async function resolveRequest(deps: TradingDeps, req: SwapRequest): Promise<ResolvedRequest> {
+  const { config } = deps;
+  const inputMint = resolveMint(req.inputMint, "inputMint");
+  const outputMint = resolveMint(req.outputMint, "outputMint");
+  if (inputMint === outputMint) throw badRequest("inputMint and outputMint must differ");
+
+  const given = [req.amount, req.uiAmount, req.percent].filter((v) => v !== undefined && v !== null);
+  if (given.length !== 1) throw badRequest("provide exactly one of amount, uiAmount or percent");
+
+  const slippageBps = req.slippageBps ?? config.defaultSlippageBps;
+  if (!Number.isInteger(slippageBps) || slippageBps < 1 || slippageBps > 10_000) {
+    throw badRequest("slippageBps must be an integer between 1 and 10000");
+  }
+
+  let reason: string | null = null;
+  if (req.reason !== undefined && req.reason !== null) {
+    if (typeof req.reason !== "string") throw badRequest("reason must be a string");
+    reason = req.reason.slice(0, MAX_REASON_LENGTH);
+  }
+
+  // Balance and decimals of the input token, straight from chain.
+  let balance: bigint;
+  let inputDecimals: number;
+  if (inputMint === SOL_MINT) {
+    const lamports = await deps.rpc.getBalance(deps.signer.address);
+    balance = lamports > config.minSolReserveLamports ? lamports - config.minSolReserveLamports : 0n;
+    inputDecimals = 9;
+  } else {
+    const accounts = (await deps.rpc.getTokenBalances(deps.signer.address)).filter((t) => t.mint === inputMint);
+    balance = accounts.reduce((sum, t) => sum + t.amount, 0n);
+    inputDecimals = accounts[0]?.decimals ?? -1;
+    if (balance === 0n || inputDecimals < 0) {
+      throw new ApiError(422, "insufficient_balance", "wallet holds none of the input token");
+    }
+  }
+
+  let amount: bigint;
+  if (req.amount !== undefined) {
+    if (typeof req.amount !== "string" || !/^\d+$/.test(req.amount)) {
+      throw badRequest("amount must be a string of base units (integer)");
+    }
+    amount = BigInt(req.amount);
+  } else if (req.uiAmount !== undefined) {
+    if (typeof req.uiAmount !== "string") throw badRequest("uiAmount must be a decimal string");
+    try {
+      amount = decimalToAtomic(req.uiAmount, inputDecimals);
+    } catch (e) {
+      throw badRequest((e as Error).message);
+    }
+  } else {
+    const pct = req.percent;
+    if (typeof pct !== "number" || !(pct > 0 && pct <= 100)) throw badRequest("percent must be in (0, 100]");
+    // percent is applied in basis points to stay in integer math.
+    amount = (balance * BigInt(Math.round(pct * 100))) / 10_000n;
+  }
+
+  if (amount <= 0n) throw badRequest("amount must be greater than zero");
+  if (amount > balance) {
+    const spendable = atomicToDecimal(balance, inputDecimals);
+    const note = inputMint === SOL_MINT ? ` (after keeping ${atomicToDecimal(config.minSolReserveLamports, 9)} SOL reserved for fees)` : "";
+    throw new ApiError(422, "insufficient_balance", `amount exceeds spendable balance ${spendable}${note}`);
+  }
+
+  const kind: TradeKind = BASE_MINTS.has(outputMint) ? "exit" : "buy";
+  return { inputMint, outputMint, amount, inputDecimals, balance, slippageBps, kind, reason };
+}
+
+async function valueInUsd(deps: TradingDeps, order: JupiterOrder): Promise<number | null> {
+  try {
+    const prices = await deps.jupiter.prices([order.inputMint, order.outputMint]);
+    const side = (mint: string, amount: string): number | null => {
+      const p = prices[mint];
+      if (!p || typeof p.usdPrice !== "number" || typeof p.decimals !== "number") return null;
+      return (Number(amount) / 10 ** p.decimals) * p.usdPrice;
+    };
+    return side(order.inputMint, order.inAmount) ?? side(order.outputMint, order.outAmount);
+  } catch {
+    return null;
+  }
+}
+
+function evaluate(deps: TradingDeps, r: ResolvedRequest, order: JupiterOrder, usdValue: number | null): Evaluation {
+  const { config, store } = deps;
+  const violations: string[] = [];
+  const impact = priceImpactPct(order) ?? null;
+  const dailyBuyUsedUsd = store.buyUsdSince(deps.now() - DAY_MS);
+
+  if (!config.tradingEnabled) violations.push("trading is disabled by the operator (TRADING_ENABLED=false)");
+  if (store.isPaused()) violations.push("trading is paused by the operator");
+  if (r.slippageBps > config.maxSlippageBps) {
+    violations.push(`slippageBps ${r.slippageBps} exceeds max ${config.maxSlippageBps}`);
+  }
+  if (config.denyMints.has(r.outputMint)) violations.push("outputMint is on the operator deny list");
+
+  if (r.kind === "buy") {
+    if (usdValue === null) {
+      violations.push("cannot determine USD value of this buy (no price for either side)");
+    } else {
+      if (usdValue > config.maxBuyUsd) {
+        violations.push(`buy size $${usdValue.toFixed(2)} exceeds per-trade max $${config.maxBuyUsd}`);
+      }
+      if (dailyBuyUsedUsd + usdValue > config.dailyBuyLimitUsd) {
+        violations.push(
+          `24h buy volume would be $${(dailyBuyUsedUsd + usdValue).toFixed(2)}, over the limit $${config.dailyBuyLimitUsd}`,
+        );
+      }
+    }
+    if (impact !== null && impact > config.maxPriceImpactPct) {
+      violations.push(`price impact ${impact.toFixed(2)}% exceeds max ${config.maxPriceImpactPct}%`);
+    }
+  }
+
+  return { kind: r.kind, usdValue, priceImpactPct: impact, slippageBps: r.slippageBps, violations, dailyBuyUsedUsd };
+}
+
+function orderFailure(order: JupiterOrder): string | undefined {
+  if (order.transaction) return undefined;
+  return order.errorMessage ?? order.error ?? (order.errorCode !== undefined ? `Jupiter errorCode ${order.errorCode}` : "Jupiter returned no transaction");
+}
+
+function summarizeOrder(order: JupiterOrder) {
+  return {
+    inputMint: order.inputMint,
+    outputMint: order.outputMint,
+    inAmount: order.inAmount,
+    outAmount: order.outAmount,
+    minOutAmount: order.otherAmountThreshold ?? null,
+    slippageBps: order.slippageBps ?? null,
+    priceImpactPct: priceImpactPct(order) ?? null,
+    router: order.router ?? null,
+    feeBps: order.feeBps ?? null,
+    routePlan: Array.isArray(order.routePlan)
+      ? order.routePlan.map((s) => {
+          const info = (s as { swapInfo?: { label?: string } }).swapInfo;
+          return { label: info?.label ?? null, percent: (s as { percent?: number }).percent ?? null };
+        })
+      : [],
+  };
+}
+
+/** Quote a swap and report whether the gateway policy would allow it. Never signs. */
+export async function quoteSwap(deps: TradingDeps, req: SwapRequest) {
+  const r = await resolveRequest(deps, req);
+  const order = await deps.jupiter.order({
+    inputMint: r.inputMint,
+    outputMint: r.outputMint,
+    amount: r.amount,
+    slippageBps: r.slippageBps,
+    excludeRouters: deps.config.jupiterExcludeRouters,
+  });
+  const usdValue = await valueInUsd(deps, order);
+  const ev = evaluate(deps, r, order, usdValue);
+  return {
+    allowed: ev.violations.length === 0,
+    violations: ev.violations,
+    kind: ev.kind,
+    usdValue: ev.usdValue,
+    quote: summarizeOrder(order),
+    limits: { ...describeLimits(deps.config), dailyBuyUsedUsd: ev.dailyBuyUsedUsd },
+  };
+}
+
+/** Fetch a fresh order for our wallet, enforce policy, inspect, sign and execute. */
+export async function executeSwap(deps: TradingDeps, req: SwapRequest) {
+  const { config, store, signer, jupiter } = deps;
+  const r = await resolveRequest(deps, req);
+
+  const order = await jupiter.order({
+    inputMint: r.inputMint,
+    outputMint: r.outputMint,
+    amount: r.amount,
+    taker: signer.address,
+    slippageBps: r.slippageBps,
+    excludeRouters: config.jupiterExcludeRouters,
+  });
+  const failure = orderFailure(order);
+  if (failure) throw new ApiError(422, "no_route", `could not build swap: ${failure}`);
+
+  // The order must be exactly what we asked for.
+  if (order.inputMint !== r.inputMint || order.outputMint !== r.outputMint) {
+    throw new ApiError(502, "order_mismatch", "Jupiter order mints do not match the request");
+  }
+  if (!/^\d+$/.test(order.inAmount) || BigInt(order.inAmount) > r.amount) {
+    throw new ApiError(502, "order_mismatch", "Jupiter order input amount exceeds the request");
+  }
+
+  const usdValue = await valueInUsd(deps, order);
+  const ev = evaluate(deps, r, order, usdValue);
+  if (ev.violations.length > 0) throw policyViolation(ev.violations);
+
+  const serialized = base64ToBytes(order.transaction!);
+  const tx = parseTransaction(serialized);
+  const inspection = inspectSwapTransaction(tx, {
+    wallet: signer.publicKey,
+    allowedPrograms: config.allowedPrograms,
+    swapInputLamports: r.inputMint === SOL_MINT ? BigInt(order.inAmount) : 0n,
+    maxSolOverheadLamports: config.maxSolOverheadLamports,
+    maxPriorityFeeLamports: config.maxPriorityFeeLamports,
+  });
+  const signature = await signer.sign(tx.message);
+  const signed = bytesToBase64(withSignature(serialized, tx, inspection.signerIndex, signature));
+
+  const id = store.insert(
+    {
+      kind: r.kind,
+      inputMint: r.inputMint,
+      outputMint: r.outputMint,
+      inAmount: order.inAmount,
+      expectedOutAmount: order.outAmount,
+      usdValue,
+      priceImpactPct: ev.priceImpactPct,
+      slippageBps: r.slippageBps,
+      reason: r.reason,
+    },
+    deps.now(),
+  );
+
+  let result;
+  try {
+    result = await jupiter.execute(signed, order.requestId);
+  } catch (err) {
+    // Outcome unknown: keep it counted against the daily limit.
+    store.finish(id, { status: "unknown", error: err instanceof Error ? err.message.slice(0, 300) : "execute failed" });
+    throw err;
+  }
+
+  const ok = result.status === "Success" && (result.code === undefined || result.code === 0);
+  const outAmount = result.outputAmountResult ?? result.totalOutputAmount ?? null;
+  store.finish(id, {
+    status: ok ? "success" : "failed",
+    signature: result.signature ?? null,
+    outAmount: ok ? outAmount : null,
+    error: ok ? null : (result.error ?? `execute failed with code ${result.code}`).slice(0, 300),
+  });
+
+  return {
+    tradeId: id,
+    status: ok ? "success" : "failed",
+    signature: result.signature ?? null,
+    explorerUrl: result.signature ? `https://solscan.io/tx/${result.signature}` : null,
+    kind: r.kind,
+    inputMint: r.inputMint,
+    outputMint: r.outputMint,
+    inAmount: result.inputAmountResult ?? order.inAmount,
+    outAmount,
+    expectedOutAmount: order.outAmount,
+    usdValue,
+    priceImpactPct: ev.priceImpactPct,
+    error: ok ? null : (result.error ?? `code ${result.code}`),
+  };
+}

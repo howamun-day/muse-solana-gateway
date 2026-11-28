@@ -1,0 +1,35 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "muse-solana-gateway",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  "observability": { "enabled": true },
+
+  "durable_objects": {
+    "bindings": [{ "name": "LEDGER", "class_name": "Ledger" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Ledger"] }],
+
+  // Per-IP request limit for authenticated routes (also slows token guessing).
+  "ratelimits": [
+    { "name": "RATE_LIMITER", "namespace_id": "1001", "simple": { "limit": 120, "period": 60 } }
+  ],
+
+  // Non-secret trading limits. Secrets go in via `wrangler secret put` (see SETUP.md).
+  "vars": {
+    "TRADING_ENABLED": "true",
+    "MAX_BUY_USD": "10",
+    "DAILY_BUY_LIMIT_USD": "50",
+    "MAX_SLIPPAGE_BPS": "1500",
+    "DEFAULT_SLIPPAGE_BPS": "300",
+    "MAX_PRICE_IMPACT_PCT": "5",
+    "MIN_SOL_RESERVE": "0.02",
+    "MAX_SOL_OVERHEAD": "0.01",
+    "MAX_PRIORITY_FEE_SOL": "0.002",
+    "JUPITER_EXCLUDE_ROUTERS": "jupiterz,dflow,okx",
+    "EXTRA_ALLOWED_PROGRAMS": "",
+    "DENY_MINTS": "",
+    "REPO_URL": "https://github.com/howamun-day/muse-solana-gateway"
+  }
+}
